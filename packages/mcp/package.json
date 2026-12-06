@@ -1,0 +1,25 @@
+{
+  "name": "@aid-auth/mcp",
+  "version": "0.1.0",
+  "description": "MCP de Aid: herramientas para que un agente de IA vea productos, pida permisos y pague",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.65.2",
+    "robots-parser": "^3.1.2",
+    "zod": "^4.6.7"
+  }
+}
