@@ -26,7 +26,8 @@ paths:
       summary: Cobrar (modo B)
       description: |
         Aid valida el token del agente, descuenta el monto del permiso y cobra con el medio de pago de la persona
-        (Transbank Oneclick Mall o Payku). Si responde `200`, el cargo viene `captured`: recién ahí se despacha.
+        (Transbank Oneclick Mall o Payku). Se despacha solo si el cargo viene `captured` con el monto pedido.
+        Aid puede esperar hasta 45 s al banco: el cliente tiene que esperar al menos 55 s.
 
         Mismo `Idempotency-Key` con el mismo body devuelve el mismo cargo sin cobrar de nuevo. Con otro body,
         `idempotency_conflict`.
@@ -39,7 +40,7 @@ paths:
             schema: { $ref: '#/components/schemas/ChargeBody' }
       responses:
         '200':
-          description: Cargo cobrado (`status` = `captured`).
+          description: 'El cargo. Normalmente `captured`. Un reintento idempotente devuelve el cargo como quedó (puede venir `failed` o `reserved`): despacha solo con `captured`.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Charge' }
@@ -68,7 +69,7 @@ paths:
             schema: { $ref: '#/components/schemas/ChargeBody' }
       responses:
         '200':
-          description: Monto reservado (`status` = `reserved`, con `reserved_until`).
+          description: 'El cargo, normalmente `reserved` con `reserved_until`. Un reintento idempotente lo devuelve como quedó: cobra solo si viene `reserved`.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Charge' }
@@ -206,7 +207,7 @@ components:
           example: 29990
         currency: { type: string, enum: [CLP], default: CLP }
         order_id: { type: string, minLength: 1, maxLength: 64, example: ord_8f2c1a }
-        description: '{ type: string, maxLength: 500, example: ''Lento: 1 × Zapatillas Costa'' }'
+        description: { type: string, maxLength: 500, example: 'Lento: 1 × Zapatillas Costa' }
         cart:
           type: array
           default: []

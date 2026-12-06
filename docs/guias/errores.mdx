@@ -22,15 +22,24 @@ Los errores llegan como `{ "error": { "code", "message" } }`, con el status HTTP
 | `no_payment_method` | 402 | La persona no tiene tarjeta inscrita | Rechaza la compra |
 | `provider_not_supported_by_merchant` | 402 | Tu tienda no acepta el medio de pago de la persona | Rechaza la compra |
 | `payment_failed` | 402 | El banco rechazó el cobro. Trae `provider_code` (ej. Transbank `-96`) | Rechaza la compra |
-| `provider_unavailable` | 503 | Aid o el banco no respondieron a tiempo | **No despaches.** Reintenta con el mismo `order_id` o espera el webhook |
-| `idempotency_conflict` | 409 | Repetiste un `order_id` con otro body | Usa un `order_id` nuevo por compra |
+| `provider_unavailable` | 503 | Aid o el banco no respondieron a tiempo | **No despaches.** El pedido queda pendiente: ver abajo |
+| `idempotency_conflict` | 409 | Repetiste un `order_id` con otro body | Usa un `order_id` nuevo por compra. **Salvo** si ese `order_id` quedó en `provider_unavailable`: ahí reintenta con el body original o espera el webhook, o puedes cobrar dos veces |
 
 ## `provider_unavailable`: no se sabe si se cobró
-Si el banco no respondió, Aid deja el cargo reservado y lo concilia después. No despaches. Tienes dos opciones:
-- **Reintentar con el mismo `order_id`:** si Aid ya lo cobró, devuelve el mismo cargo `captured`; si no, no cobra dos veces.
-- **Esperar el webhook** `charge.captured` o `charge.failed`. Ver [Webhooks](/guias/webhooks).
+Si el banco no respondió, Aid deja el cargo reservado y lo concilia después. No despaches, y deja el pedido pendiente (por eso se guarda antes de llamar a Aid). Tienes dos opciones:
+- **Reintentar desde tu backend con exactamente los mismos datos:** mismo `order_id` y mismo body, token incluido. Es idempotente: Aid devuelve el cargo como quedó, sin cobrar dos veces. Si vuelve `reserved`, sigue pendiente.
+- **Esperar el webhook** `charge.captured` o `charge.failed`, que trae el mismo `order_id`. Ver [Webhooks](/guias/webhooks).
 
-El SDK también lanza `provider_unavailable` si Aid no responde en 3 s, si hay un error de red o si la respuesta no se entiende.
+No le pidas al agente que vuelva a comprar: con el mismo token Aid responde `token_already_used`, y con un token nuevo y el mismo `order_id`, `idempotency_conflict`. Un `order_id` nuevo crea un segundo cobro mientras el primero sigue pendiente.
+
+```ts
+// Reintento de un pedido pendiente, con los datos que guardaste
+const pedido = await leerPedido(orderId);
+const charge = await aid.charges.create(pedido.params);
+if (charge.status === 'captured' && charge.amount === pedido.params.amount) await despachar(orderId);
+```
+
+El SDK también lanza `provider_unavailable` si Aid no responde dentro de `timeoutMs`, si hay un error de red o si la respuesta no se entiende. El valor por defecto es 3 s: con `POST /charges` súbelo a 55 s, porque Aid puede esperar hasta 45 s al banco.
 
 ```ts
 try {
