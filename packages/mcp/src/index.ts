@@ -7,7 +7,7 @@ import { browseStore } from './catalog.ts';
 
 const aidError = (err: unknown) => ({
   isError: true,
-  content: [{ type: 'text' as const, text: err instanceof AidApiError ? `Aid respondió ${err.code}: ${err.message}` : `No pude hablar con Aid: ${(err as Error).message}` }],
+  content: [{ type: 'text' as const, text: err instanceof AidApiError ? `${err.code}: ${err.message}` : `No pude hablar con Aid: ${(err as Error).message}` }],
 });
 
 function buildServer() {

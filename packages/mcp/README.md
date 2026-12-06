@@ -24,6 +24,15 @@ claude mcp add --transport http aid http://localhost:3333/mcp
 
 Para Playwright en local: `npx playwright install chromium`. En Railway se usa el `Dockerfile`, que ya trae Chromium.
 
+## Códigos propios del MCP
+Además de los códigos de error del contrato, `pay_at_store` y las otras tools pueden responder:
+
+| Código | Qué pasó | ¿Se reintenta? |
+|---|---|---|
+| `unknown` | La tienda pudo haber cobrado (timeout, 5xx, respuesta ilegible o `provider_unavailable`) | No. Mirar `remaining` con `get_permission_status` |
+| `store_unreachable` | No se llegó a la tienda (redirección, DNS, conexión, TLS). No se cobró nada | Sí |
+| `aid_unavailable` | La API de Aid no respondió JSON o no entregó un token válido. No se cobró nada | Sí |
+
 ## Pendiente
 - OAuth con Claude (H3): hoy cualquiera puede llamar al MCP y la API mock no revisa quién es el agente.
 - Descubrir tiendas con Aid por `/.well-known/agent-actions.json` cuando el SDK lo publique.

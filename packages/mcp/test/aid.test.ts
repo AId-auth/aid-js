@@ -123,7 +123,18 @@ test('get_permission_status: el saldo sale del grant, que la persona pudo bajar 
   assert.deepEqual(await getPermissionStatus('greq_1'), { status: 'approved', grant_id: 'gr_1', remaining: 30000 });
 });
 
-test('los errores de Aid llegan con su código', async () => {
+test('los errores de Aid llegan con su código, y sin JSON como aid_unavailable', async () => {
   fakeApi({});
   await assert.rejects(getPermissionStatus('greq_x'), (err: AidApiError) => err.code === 'not_found');
+  fakeApi({ 'GET /agent/grant-requests/greq_x': [502, '<html>Bad Gateway</html>'] });
+  await assert.rejects(getPermissionStatus('greq_x'), (err: AidApiError) => err.code === 'aid_unavailable');
+});
+
+test('request_permission rechaza una tienda sin dominio, que dejaría el permiso para cualquier tienda', async () => {
+  const calls = fakeApi({});
+  await assert.rejects(
+    requestPermission({ description: 'x', max_amount: 1000, duration_minutes: 5, store_url: 'mailto:ventas@tienda.cl' }),
+    (err: AidApiError) => err.code === 'validation_error',
+  );
+  assert.equal(calls.length, 0);
 });
