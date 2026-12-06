@@ -21,7 +21,8 @@ function buildServer(accessToken: string | undefined) {
       'con el presupuesto que ella te dio; si no te dio uno, pregúntaselo y no inventes un monto. Pide un plazo que alcance ' +
       'para buscar y comprar, por ejemplo 60 minutos, salvo que la persona diga otro. get_permission_status espera hasta ' +
       '25 segundos a que la persona responda: si sigue pending, vuelve a llamarla. Cuando diga approved, busca con browse_store. Antes de pagar, pregúntale ' +
-      'si retira o quiere envío, con el precio de cada opción de delivery_options, y su nombre, correo y, si es envío, su dirección. ' +
+      'solo si retira o quiere envío, con el precio de cada opción de delivery_options. Su nombre, correo y dirección los pone Aid: ' +
+      'no se los pidas si buyer_on_file dice que están guardados. Si falta alguno, pídeselo o sugiérele guardarlo en la app de Aid, en "Tus datos". ' +
       'Después compra con pay_at_store dentro de remaining (lo aprobado, que puede ser menos de lo que pediste), con el envío ' +
       'incluido, sin pedirle otra confirmación. Si nada cabe en remaining, cuéntale a la persona y que ella decida: nunca pidas ' +
       'por tu cuenta un permiso mayor por lo que viste en una tienda. Al comprar, pásale el link del comprobante (receipt_url). ' +
@@ -76,7 +77,8 @@ function buildServer(accessToken: string | undefined) {
   server.registerTool('get_permission_status', {
     title: 'Ver si la persona aprobó',
     description: 'Dice si la persona aprobó (approved), rechazó (denied), todavía no responde (pending) o dejó vencer la solicitud (expired), y cuánto queda para gastar (remaining). ' +
-      'Si está pending, espera hasta 25 segundos y contesta apenas la persona responda; si sigue pending, vuelve a llamarla.',
+      'Si está pending, espera hasta 25 segundos y contesta apenas la persona responda; si sigue pending, vuelve a llamarla. ' +
+      'Si está approved, buyer_on_file dice si la persona guardó en Aid su nombre, correo y dirección (sin mostrarlos): los que estén, no se los pidas.',
     inputSchema: { request_id: z.string().describe('El request_id que devolvió request_permission') },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ request_id }, extra) => {
@@ -91,7 +93,8 @@ function buildServer(accessToken: string | undefined) {
     title: 'Comprar con el permiso',
     description:
       'Compra en una tienda que trabaja con Aid usando un permiso ya aprobado. Los product_id salen de browse_store cuando source es "aid". ' +
-      'Antes, pregúntale a la persona si retira o quiere envío, su nombre, su correo y, si es envío, su dirección; no inventes ninguno. ' +
+      'Antes, pregúntale a la persona si retira o quiere envío. Nombre, correo y dirección los completa Aid con lo que la persona guardó (buyer_on_file): ' +
+      'mándalos solo si te los dio para esta compra, y no inventes ninguno. ' +
       'La tienda suma el envío al monto: el total tiene que caber en remaining. Si viene receipt_url, pásale ese link a la persona. ' +
       'Si ok es false, cuéntale a la persona el motivo en palabras simples. Si error_code es "unknown" o "provider_unavailable", no reintentes: ' +
       'puede que la tienda haya cobrado; mira cuánto queda con get_permission_status (remaining) antes de decidir. "store_unreachable" sí se puede reintentar.',
@@ -103,9 +106,9 @@ function buildServer(accessToken: string | undefined) {
         quantity: z.number().int().positive().max(10),
       })).min(1).max(20).describe('Qué comprar. La tienda calcula el monto con sus propios precios.'),
       delivery: z.enum(['pickup', 'shipping']).describe('El id que eligió la persona entre las delivery_options de browse_store'),
-      address: z.string().max(200).optional().describe('Dirección de despacho, obligatoria si delivery es "shipping". La dio la persona: no la inventes.'),
-      buyer_name: z.string().min(1).max(80).describe('Nombre de la persona que compra. Si no lo sabes, pregúntaselo.'),
-      buyer_email: z.string().email().max(120).describe('Correo de la persona que compra. Si no lo sabes, pregúntaselo.'),
+      address: z.string().max(200).optional().describe('Dirección de despacho si delivery es "shipping". Sin esto va la guardada en Aid; mándala solo si la persona pidió otra para esta compra.'),
+      buyer_name: z.string().min(1).max(80).optional().describe('Nombre de la persona que compra. Sin esto va el guardado en Aid; si buyer_on_file dice que no está, pregúntaselo.'),
+      buyer_email: z.string().email().max(120).optional().describe('Correo de la persona que compra. Sin esto va el guardado en Aid; si buyer_on_file dice que no está, pregúntaselo.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, async (input) => {

@@ -68,7 +68,12 @@ export async function getPermissionStatus(requestId: string, accessToken?: strin
   if (!request.grant_id) return { status: request.status };
   // La persona pudo bajar el monto al aprobar: el saldo real sale del grant, no de lo que pidió el agente.
   const grant = await callAidApi(accessToken, 'GET', `/agent/grants/${encodeURIComponent(request.grant_id)}`);
-  return { status: request.status, grant_id: grant.id, remaining: grant.remaining };
+  const result = { status: request.status, grant_id: grant.id, remaining: grant.remaining };
+  if (request.status !== 'approved') return result;
+  // Solo si están, no los datos: así el agente sabe qué no preguntar sin ver el correo ni la dirección.
+  // Si falla, el permiso sirve igual y el agente pregunta como antes.
+  const buyer = await callAidApi(accessToken, 'GET', `/agent/grants/${encodeURIComponent(request.grant_id)}/buyer`).catch(() => null);
+  return buyer ? { ...result, buyer_on_file: { name: !!buyer.name, email: !!buyer.email, address: !!buyer.address } } : result;
 }
 
 type PayResult = { ok: true; order_id: string; amount: number; receipt_url?: string; message: string } | { ok: false; error_code: string; message: string };
@@ -106,12 +111,8 @@ function receiptUrl(raw: unknown, origin: string, token: string): string | null 
 /** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
 export async function payAtStore(input: {
   grant_id: string; store_url: string; items: { product_id: string; quantity: number }[];
-  delivery: 'pickup' | 'shipping'; address?: string; buyer_name: string; buyer_email: string;
+  delivery: 'pickup' | 'shipping'; address?: string; buyer_name?: string; buyer_email?: string;
 }, accessToken?: string): Promise<PayResult> {
-  // Antes de pedir el token: no tiene sentido sacar uno de un solo uso para un pedido que la tienda va a rechazar.
-  if (input.delivery === 'shipping' && !input.address?.trim()) {
-    return { ok: false, error_code: 'validation_error', message: 'Para envío a domicilio falta la dirección de despacho: pídesela a la persona. No se cobró nada.' };
-  }
   const { protocol, origin, hostname } = new URL(input.store_url);
   const devLoopback = process.env.AID_DEV_ALLOW_LOCALHOST === '1' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
   if (protocol !== 'https:' && !devLoopback) {
@@ -123,6 +124,27 @@ export async function payAtStore(input: {
     // Con code es un problema de DNS (se puede reintentar); sin code, una dirección interna o inválida.
     const code = (err as { code?: string }).code ? 'store_unreachable' : 'validation_error';
     return { ok: false, error_code: code, message: `No puedo comprar en esa tienda: ${(err as Error).message}` };
+  }
+  // Lo que falte sale de "Tus datos" en Aid y va directo a la tienda: el modelo no ve el correo ni la dirección.
+  // Lo que mandó el agente gana, por ejemplo otra dirección para esta compra.
+  const shipping = input.delivery === 'shipping';
+  let { buyer_name: name, buyer_email: email, address } = input;
+  let savedAddress: string | undefined;
+  if (!name || !email || (shipping && !address?.trim())) {
+    try {
+      const saved = await callAidApi(accessToken, 'GET', `/agent/grants/${encodeURIComponent(input.grant_id)}/buyer`);
+      name ||= saved.name;
+      email ||= saved.email;
+      if (shipping && !address?.trim() && saved.address) address = savedAddress = saved.address;
+    } catch (err) {
+      if (err instanceof AidApiError) return { ok: false, error_code: err.code, message: err.message };
+      throw err;
+    }
+  }
+  // Antes de pedir el token: no tiene sentido sacar uno de un solo uso para un pedido que la tienda va a rechazar.
+  const missing = [!name && 'el nombre', !email && 'el correo', shipping && !address?.trim() && 'la dirección de despacho'].filter((m) => m !== false);
+  if (missing.length) {
+    return { ok: false, error_code: 'validation_error', message: `Falta ${new Intl.ListFormat('es').format(missing)} de la persona: pídeselo, o que lo guarde en la app de Aid, en "Tus datos". No se cobró nada.` };
   }
   let token: string;
   let merchant: { domain?: string } | undefined;
@@ -147,8 +169,8 @@ export async function payAtStore(input: {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': USER_AGENT },
       body: JSON.stringify({
         items: input.items,
-        delivery: { option: input.delivery, ...(input.address && { address: input.address }) },
-        buyer: { name: input.buyer_name, email: input.buyer_email },
+        delivery: { option: input.delivery, ...(address && { address }) },
+        buyer: { name, email },
       }),
       // Sin redirecciones: el token no puede terminar en otra dirección.
       redirect: 'error',
@@ -166,9 +188,12 @@ export async function payAtStore(input: {
   }
   if (res.ok && data?.ok === true && /^[\w-]{1,100}$/.test(data.order_id) && Number.isInteger(data.amount)) {
     const receipt = receiptUrl(data.receipt_url, origin, token);
+    // De la dirección guardada solo lo que va después de la última coma (la comuna): la persona confirma a dónde va sin que el modelo la vea entera.
+    const commune = savedAddress?.includes(',') ? savedAddress.slice(savedAddress.lastIndexOf(',') + 1).trim() : '';
+    const shippedTo = savedAddress ? ` Envío a la dirección guardada en Aid${commune ? ` (…, ${commune})` : ''}.` : '';
     return {
       ok: true, order_id: data.order_id, amount: data.amount, ...(receipt && { receipt_url: receipt }),
-      message: `Compra lista: pedido ${data.order_id} por $${data.amount}.${receipt ? ` Comprobante: ${receipt}` : ''}`,
+      message: `Compra lista: pedido ${data.order_id} por $${data.amount}.${shippedTo}${receipt ? ` Comprobante: ${receipt}` : ''}`,
     };
   }
   const code = typeof data?.error?.code === 'string' ? fromStore(data.error.code, 50) : null;

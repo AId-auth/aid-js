@@ -106,14 +106,50 @@ test('pay_at_store: el texto de la tienda llega recortado y sin el token', async
   assert.ok(out.message.length < 350);
 });
 
-test('pay_at_store: envío sin dirección no pide token; con dirección, la dirección llega a la tienda', async () => {
-  const calls = fakeApi({});
-  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url, ...order, delivery: 'shipping', address: ' ' })), 'validation_error');
-  assert.equal(calls.length, 0, 'ni siquiera pide el token');
+test('pay_at_store: si falta un dato y Aid tampoco lo tiene, no pide token; con dirección, la dirección llega a la tienda', async () => {
+  let calls = fakeApi({ 'GET /agent/grants/gr_1/buyer': [200, { name: 'Ana Pérez', email: 'ana@example.com', address: null }] });
+  const noAddress = await payAtStore({ grant_id: 'gr_1', store_url, ...order, delivery: 'shipping', address: ' ' });
+  assert.equal(errorCode(noAddress), 'validation_error');
+  assert.match(noAddress.message, /Falta la dirección de despacho de la persona.*"Tus datos"/);
+  assert.deepEqual(calls.map((c) => c.path), ['/agent/grants/gr_1/buyer'], 'ni siquiera pide el token');
+
+  calls = fakeApi({ 'GET /agent/grants/gr_1/buyer': [200, { name: '', email: '', address: null }] });
+  assert.match((await payAtStore({ grant_id: 'gr_1', store_url, items, delivery: 'pickup' })).message, /^Falta el nombre y el correo de la persona/);
+  assert.equal(calls.length, 1);
+
+  calls = fakeApi({ 'GET /agent/grants/gr_1/buyer': [403, { error: { code: 'grant_revoked', message: 'El permiso fue revocado' } }] });
+  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url, items, delivery: 'pickup' })), 'grant_revoked');
+  assert.equal(calls.length, 1);
 
   const sent = checkout([200, { ok: true, order_id: 'ord_1', amount: 43980 }]);
   assert.equal((await payAtStore({ grant_id: 'gr_1', store_url, ...order, delivery: 'shipping', address: 'Av. Matta 123, Santiago' })).ok, true);
   assert.deepEqual((sent[1].body as any).delivery, { option: 'shipping', address: 'Av. Matta 123, Santiago' });
+});
+
+const saved = { name: 'Antonio Cáceres', email: 'antonio@example.com', address: 'Av. Macul 123, depto 4, Macul' };
+const withSaved = (buyer: unknown) => fakeApi({
+  'GET /agent/grants/gr_1/buyer': [200, buyer],
+  'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_secreto_de_prueba', merchant: { domain: '1.1.1.1' } }],
+  'POST /api/aid/checkout': [200, { ok: true, order_id: 'ord_1', amount: 43980 }],
+});
+
+test('pay_at_store: sin datos del agente manda a la tienda los guardados en Aid, y el modelo no ve el correo ni la dirección', async () => {
+  const calls = withSaved(saved);
+  const out = await payAtStore({ grant_id: 'gr_1', store_url, items, delivery: 'shipping' });
+  assert.deepEqual(calls.map((c) => c.path), ['/agent/grants/gr_1/buyer', '/agent/grants/gr_1/tokens', '/api/aid/checkout']);
+  assert.deepEqual(calls[2].body, { items, delivery: { option: 'shipping', address: saved.address }, buyer: { name: saved.name, email: saved.email } });
+  assert.equal(out.message, 'Compra lista: pedido ord_1 por $43980. Envío a la dirección guardada en Aid (…, Macul).');
+  assert.ok(!JSON.stringify(out).includes(saved.email) && !JSON.stringify(out).includes('Av. Macul 123'));
+
+  withSaved({ ...saved, address: 'Av. Macul 123' });
+  assert.equal((await payAtStore({ grant_id: 'gr_1', store_url, items, delivery: 'shipping' })).message, 'Compra lista: pedido ord_1 por $43980. Envío a la dirección guardada en Aid.', 'sin coma no muestra nada de la dirección');
+});
+
+test('pay_at_store: lo que manda el agente gana sobre lo guardado en Aid', async () => {
+  const calls = withSaved(saved);
+  const out = await payAtStore({ grant_id: 'gr_1', store_url, items, delivery: 'shipping', buyer_name: 'Ana Pérez', address: 'Otra 456, Ñuñoa' });
+  assert.deepEqual(calls[2].body, { items, delivery: { option: 'shipping', address: 'Otra 456, Ñuñoa' }, buyer: { name: 'Ana Pérez', email: saved.email } });
+  assert.ok(!out.message.includes('guardada'));
 });
 
 test('pay_at_store: el comprobante solo llega si es de la misma tienda y sin el token', async () => {
@@ -143,6 +179,16 @@ test('get_permission_status: el saldo sale del grant, que la persona pudo bajar 
   fakeApi({
     'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'approved', grant_id: 'gr_1' }],
     'GET /agent/grants/gr_1': [200, { id: 'gr_1', remaining: 30000 }],
+    'GET /agent/grants/gr_1/buyer': [200, { name: 'Ana Pérez', email: 'ana@example.com', address: null }],
+  });
+  assert.deepEqual(await getPermissionStatus('greq_1'), { status: 'approved', grant_id: 'gr_1', remaining: 30000, buyer_on_file: { name: true, email: true, address: false } });
+});
+
+test('get_permission_status: si Aid no entrega los datos guardados, el permiso llega igual sin buyer_on_file', async () => {
+  fakeApi({
+    'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'approved', grant_id: 'gr_1' }],
+    'GET /agent/grants/gr_1': [200, { id: 'gr_1', remaining: 30000 }],
+    'GET /agent/grants/gr_1/buyer': [502, '<html>Bad Gateway</html>'],
   });
   assert.deepEqual(await getPermissionStatus('greq_1'), { status: 'approved', grant_id: 'gr_1', remaining: 30000 });
 });
@@ -152,6 +198,7 @@ test('get_permission_status: si sigue pending espera y contesta apenas la person
   globalThis.fetch = (async (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/agent/grants/gr_1') return Response.json({ id: 'gr_1', remaining: 30000 });
+    if (path === '/agent/grants/gr_1/buyer') return new Response(null, { status: 404 });
     return Response.json({ id: 'greq_1', status: ++checks < 3 ? 'pending' : 'approved', grant_id: checks < 3 ? null : 'gr_1' });
   }) as typeof fetch;
   assert.deepEqual(await getPermissionStatus('greq_1', undefined, { waitMs: 1000, pollMs: 10 }), { status: 'approved', grant_id: 'gr_1', remaining: 30000 });
