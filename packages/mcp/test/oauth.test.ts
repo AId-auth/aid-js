@@ -13,7 +13,7 @@ delete process.env.AID_ISSUER;
 delete process.env.AID_DEV_NO_AUTH;
 
 const { privateKey, publicKey } = await generateKeyPair('ES256');
-const other = await generateKeyPair('ES256');
+const otherKeyPair = await generateKeyPair('ES256');
 const jwk = { ...(await exportJWK(publicKey)), kid: 'key_test', alg: 'ES256', use: 'sig' };
 
 let jwksUp = true;
@@ -29,7 +29,7 @@ globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
 
 const { httpServer } = await import('../src/index.ts');
 if (!httpServer.listening) await once(httpServer, 'listening');
-const mcp = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+const mcpBaseUrl = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
 after(() => {
   httpServer.closeAllConnections();
   httpServer.close();
@@ -48,7 +48,7 @@ function mint(o: { iss?: string; aud?: string; typ?: string; exp?: number | stri
 }
 
 const callTool = (token?: string) =>
-  realFetch(`${mcp}/mcp`, {
+  realFetch(`${mcpBaseUrl}/mcp`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token && { authorization: `Bearer ${token}` }) },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_permission_status', arguments: { request_id: 'greq_1' } } }),
@@ -68,7 +68,7 @@ test('si no se pueden leer las claves de Aid responde 503, no 401 (un 401 haría
 
 test('la metadata del recurso protegido (RFC 9728) está en la ruta con /mcp y en la raíz', async () => {
   for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
-    const res = await realFetch(`${mcp}${path}`);
+    const res = await realFetch(`${mcpBaseUrl}${path}`);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       resource: RESOURCE,
@@ -87,16 +87,16 @@ test('sin token: 401 con la dirección de la metadata, para que Claude parta el 
 });
 
 test('token malo: 401 invalid_token y no se llama a la API', async () => {
-  const bad = {
+  const invalidTokens = {
     'otra audiencia': await mint({ aud: 'https://otro-mcp.example/mcp' }),
     'otro emisor': await mint({ iss: 'https://otro.example' }),
     'token de compra (aid+jwt)': await mint({ typ: 'aid+jwt' }),
     'algoritmo fuera de la lista': await mint({ alg: 'HS256', key: new TextEncoder().encode('un-secreto-de-al-menos-32-bytes!!') }),
-    'firmado con otra clave': await mint({ key: other.privateKey }),
+    'firmado con otra clave': await mint({ key: otherKeyPair.privateKey }),
     vencido: await mint({ exp: Math.floor(Date.now() / 1000) - 60 }),
     'no es un JWT': 'hola',
   };
-  for (const [why, token] of Object.entries(bad)) {
+  for (const [why, token] of Object.entries(invalidTokens)) {
     const res = await callTool(token);
     assert.equal(res.status, 401, why);
     assert.equal(res.headers.get('www-authenticate'), `Bearer error="invalid_token", resource_metadata="${METADATA_URL}", scope="aid:agent"`, why);

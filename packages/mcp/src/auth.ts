@@ -16,7 +16,7 @@ const RESOURCE = (process.env.MCP_RESOURCE_URL ?? 'http://localhost:3333/mcp').r
 const ISSUER = process.env.AID_ISSUER ?? AID_API_URL;
 const SCOPE = 'aid:agent';
 
-export const metadata: OAuthProtectedResourceMetadata = {
+export const protectedResourceMetadata: OAuthProtectedResourceMetadata = {
   resource: RESOURCE,
   authorization_servers: [ISSUER],
   scopes_supported: [SCOPE],
@@ -29,7 +29,7 @@ const METADATA_URL = new URL(METADATA_PATHS[1], RESOURCE).href;
 // jose guarda las claves 10 minutos y las vuelve a pedir si llega un kid que no conoce.
 const jwks = createRemoteJWKSet(new URL('/.well-known/jwks.json', ISSUER));
 
-type AuthResult = { token: string } | { status: number; headers: Record<string, string> };
+type AuthResult = { accessToken: string } | { status: number; headers: Record<string, string> };
 
 /** El token si sirve. Si no, la respuesta que le dice a Claude dónde conectarse (401) para que parta el flujo OAuth solo. */
 export async function authenticate(authorization: string | undefined): Promise<AuthResult> {
@@ -41,7 +41,7 @@ export async function authenticate(authorization: string | undefined): Promise<A
   if (!token) return challenge();
   try {
     await jwtVerify(token, jwks, { algorithms: ['ES256'], typ: 'at+jwt', issuer: ISSUER, audience: RESOURCE, requiredClaims: ['sub', 'exp'] });
-    return { token };
+    return { accessToken: token };
   } catch (err) {
     // Sin las claves de Aid no se sabe si el token sirve. Un 401 haría que la persona se reconecte por nada.
     if (!(err instanceof errors.JOSEError) || ['ERR_JOSE_GENERIC', 'ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID'].includes(err.code)) {

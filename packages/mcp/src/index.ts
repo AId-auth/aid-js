@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { AidApiError, getPermissionStatus, payAtStore, requestPermission } from './aid.ts';
-import { authenticate, devNoAuth, METADATA_PATHS, metadata } from './auth.ts';
+import { authenticate, devNoAuth, METADATA_PATHS, protectedResourceMetadata } from './auth.ts';
 import { browseStore } from './catalog.ts';
 
 const aidError = (err: unknown) => ({
@@ -112,7 +112,7 @@ function buildServer(accessToken: string | undefined) {
 // Sin estado: un servidor y un transporte nuevos por request, como recomienda el SDK para HTTP sin sesión.
 export const httpServer = createServer(async (req, res) => {
   if (METADATA_PATHS.includes(req.url!)) {
-    return res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }).end(JSON.stringify(metadata));
+    return res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }).end(JSON.stringify(protectedResourceMetadata));
   }
   if (req.url !== '/mcp') return res.writeHead(404).end();
   // Un error sin capturar acá bota el proceso entero, y con él a todos los que están usando el MCP.
@@ -120,8 +120,8 @@ export const httpServer = createServer(async (req, res) => {
     let accessToken: string | undefined;
     if (!devNoAuth()) {
       const auth = await authenticate(req.headers.authorization);
-      if (!('token' in auth)) return res.writeHead(auth.status, auth.headers).end();
-      accessToken = auth.token;
+      if (!('accessToken' in auth)) return res.writeHead(auth.status, auth.headers).end();
+      accessToken = auth.accessToken;
     }
     const server = buildServer(accessToken);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
