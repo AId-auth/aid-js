@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertPublicUrl, browseStore, detectPlatform, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, searchUrlFromJsonLd } from '../src/catalog.ts';
+import { assertPublicUrl, browseStore, detectPlatform, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
+
+test('readText corta las respuestas de más de 2 MB', async () => {
+  assert.equal(await readText(new Response('hola')), 'hola');
+  await assert.rejects(readText(new Response('x'.repeat(2 * 1024 * 1024 + 1))), /2 MB/);
+});
 
 test('tienda con Aid: trae el id y filtra la búsqueda sin importar tildes', () => {
   const origin = 'https://tienda-demo.cl';

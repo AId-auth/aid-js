@@ -7,6 +7,7 @@ export const USER_AGENT = 'AidBot/0.1';
 const TIMEOUT_MS = 8000;
 const LIMIT = 10;
 const PAGE_TEXT_LIMIT = 4000;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 // shortcut: asume tiendas chilenas en CLP, revisar la moneda cuando haya tiendas de otros países.
 export interface Product {
@@ -56,11 +57,30 @@ async function get(url: string, hops = 5): Promise<Response> {
   return res;
 }
 
+/** Lee el cuerpo hasta 2 MB: quien se haga pasar por tienda podría mandar gigas y botar el proceso. */
+export async function readText(res: Response): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    size += r.value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error('la respuesta pesa más de 2 MB');
+    }
+    chunks.push(r.value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export const readJson = async (res: Response): Promise<any> => JSON.parse(await readText(res));
+
 /** Lanza si la respuesta no es JSON, por ejemplo una página de antibot. */
 async function getJson(url: string): Promise<any> {
   const res = await get(url);
   if (!res.ok) throw new Error(`${url} respondió ${res.status}`);
-  return res.json();
+  return readJson(res);
 }
 
 export function detectPlatform(headers: Headers, html: string): Platform | null {
@@ -188,7 +208,7 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
   const allowed = async (target: string) => {
     const robotsUrl = new URL('/robots.txt', target).href;
     if (!robots.has(robotsUrl)) {
-      robots.set(robotsUrl, get(robotsUrl).then(async (r) => (r.ok ? robotsParser(robotsUrl, await r.text()) : null), () => null));
+      robots.set(robotsUrl, get(robotsUrl).then(async (r) => (r.ok ? robotsParser(robotsUrl, await readText(r)) : null), () => null));
     }
     return (await robots.get(robotsUrl))?.isAllowed(target, USER_AGENT) !== false;
   };
@@ -256,7 +276,8 @@ export async function browseStore(storeUrl: string, query?: string): Promise<Bro
   await assertPublicUrl(storeUrl);
   const { origin } = new URL(storeUrl);
   const home = await get(storeUrl).catch(() => null);
-  const platform = home?.ok ? detectPlatform(home.headers, await home.text()) : null;
+  // Si la portada corta a medio leer (lenta o muy pesada) se sigue igual, solo con los headers.
+  const platform = home?.ok ? detectPlatform(home.headers, await readText(home).catch(() => '')) : null;
   if (platform) {
     try {
       return { source: platform, products: (await readPlatform(platform, origin, query)).slice(0, LIMIT) };
