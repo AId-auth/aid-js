@@ -1,0 +1,274 @@
+openapi: 3.1.0
+info:
+  title: Aid API para tiendas
+  version: 0.1.0
+  description: |
+    Endpoints que llama la tienda (con `@aid-auth/node` o por HTTP) para cobrar compras que hace un agente de IA
+    con el permiso de una persona. Sale de `kb/specs/contrato.md` ("Endpoints de la tienda", "Webhooks a la tienda"
+    y "Errores"). Cable en `snake_case`, montos en CLP enteros, fechas ISO 8601 UTC.
+
+    **Fail-closed:** ante cualquier error, o si Aid no responde, la tienda no despacha.
+servers:
+  - url: '{base_url}'
+    description: API de Aid (o la API mock con MOCK_MODE=true)
+    variables:
+      base_url:
+        default: http://localhost:3000
+security:
+  - secretKey: []
+tags:
+  - name: Cobros
+paths:
+  /charges:
+    post:
+      tags: [Cobros]
+      operationId: createCharge
+      summary: Cobrar (modo B)
+      description: |
+        Aid valida el token del agente, descuenta el monto del permiso y cobra con el medio de pago de la persona
+        (Transbank Oneclick Mall o Payku). Si responde `200`, el cargo viene `captured`: recién ahí se despacha.
+
+        Mismo `Idempotency-Key` con el mismo body devuelve el mismo cargo sin cobrar de nuevo. Con otro body,
+        `idempotency_conflict`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChargeBody' }
+      responses:
+        '200':
+          description: Cargo cobrado (`status` = `captured`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Charge' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '402': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /verify:
+    post:
+      tags: [Cobros]
+      operationId: verifyCharge
+      summary: Verificar y reservar (modo A)
+      description: |
+        Para tiendas que cobran con su propia pasarela. Aid valida el token y reserva el monto en el permiso hasta
+        `reserved_until`. Después la tienda cobra y avisa con `POST /charges/{id}/result`. Si no avisa a tiempo,
+        la reserva vence y se libera.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChargeBody' }
+      responses:
+        '200':
+          description: Monto reservado (`status` = `reserved`, con `reserved_until`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Charge' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '402': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /charges/{id}/result:
+    post:
+      tags: [Cobros]
+      operationId: reportChargeResult
+      summary: Avisar el resultado (modo A)
+      description: La tienda avisa si su pasarela cobró. `captured` confirma el gasto; `failed` libera la reserva.
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChargeResultBody' }
+      responses:
+        '200':
+          description: Cargo actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Charge' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /charges/{id}/refund:
+    post:
+      tags: [Cobros]
+      operationId: refundCharge
+      summary: Devolver
+      description: Devolución total (sin `amount`) o parcial. Modos A y B.
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefundBody' }
+      responses:
+        '200':
+          description: Cargo `refunded` o `partially_refunded`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Charge' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /charges/{id}:
+    get:
+      tags: [Cobros]
+      operationId: retrieveCharge
+      summary: Consultar un cargo
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      responses:
+        '200':
+          description: El cargo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Charge' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+webhooks:
+  chargeEvent:
+    post:
+      summary: Evento de un cargo
+      description: |
+        Aid hace `POST` a la `webhook_url` de la tienda cuando cambia un cargo. Header
+        `Aid-Signature: t=<unix>,v1=<hex>`, donde `v1` es HMAC-SHA256 de `<t>.<body crudo>` con el `webhook_secret`.
+        Rechazar si la firma no calza o `t` tiene más de 5 minutos.
+      parameters:
+        - name: Aid-Signature
+          in: header
+          required: true
+          schema: { type: string, example: 't=1796515200,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200':
+          description: Recibido.
+components:
+  securitySchemes:
+    secretKey:
+      type: http
+      scheme: bearer
+      description: Secret key de la tienda (`sk_...`). Solo en el backend.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: El `order_id` de la tienda.
+      schema: { type: string, maxLength: 64, example: ord_8f2c1a }
+    ChargeId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, example: ch_Xk2pQ9 }
+  responses:
+    Error:
+      description: Error. `code` sale de la tabla de errores.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    CartItem:
+      type: object
+      required: [name, quantity, unit_amount]
+      properties:
+        name: { type: string, example: Zapatillas Costa (talla 42) }
+        quantity: { type: integer, minimum: 1, example: 1 }
+        unit_amount: { type: integer, description: CLP, example: 29990 }
+    ChargeBody:
+      type: object
+      required: [token, amount, order_id]
+      properties:
+        token:
+          type: string
+          description: 'Token de un solo uso que el agente mandó en `Authorization: Bearer` al checkout de la tienda.'
+        amount:
+          type: integer
+          minimum: 1
+          description: CLP. Lo calcula la tienda con sus precios, nunca lo manda el agente.
+          example: 29990
+        currency: { type: string, enum: [CLP], default: CLP }
+        order_id: { type: string, minLength: 1, maxLength: 64, example: ord_8f2c1a }
+        description: '{ type: string, maxLength: 500, example: ''Lento: 1 × Zapatillas Costa'' }'
+        cart:
+          type: array
+          default: []
+          items: { $ref: '#/components/schemas/CartItem' }
+    ChargeResultBody:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [captured, failed] }
+        provider_ref: { type: string, description: Referencia del cobro en la pasarela de la tienda. }
+    RefundBody:
+      type: object
+      properties:
+        amount: { type: integer, minimum: 1, description: Sin monto = devolución total. }
+    Charge:
+      type: object
+      required: [id, merchant_id, grant_id, order_id, mode, status, amount, refunded_amount, currency, provider, provider_ref, cart, failure_code, reserved_until, created_at]
+      properties:
+        id: { type: string, example: ch_Xk2pQ9 }
+        merchant_id: { type: string, example: mer_demo }
+        grant_id: { type: string, example: gr_9rV9aJ }
+        order_id: { type: string, example: ord_8f2c1a }
+        mode: { type: string, enum: [aid, merchant], description: '`aid` = modo B, `merchant` = modo A.' }
+        status: { type: string, enum: [reserved, captured, failed, expired, refunded, partially_refunded] }
+        amount: { type: integer, example: 29990 }
+        refunded_amount: { type: integer, example: 0 }
+        currency: { type: string, enum: [CLP] }
+        provider: { type: [string, 'null'], enum: [transbank_oneclick, payku, null] }
+        provider_ref: { type: [string, 'null'] }
+        cart:
+          type: array
+          items: { $ref: '#/components/schemas/CartItem' }
+        failure_code: { type: [string, 'null'], description: Código del proveedor cuando el cobro falló. }
+        reserved_until: { type: [string, 'null'], format: date-time, description: Solo modo A. }
+        created_at: { type: string, format: date-time }
+    Event:
+      type: object
+      required: [id, type, created_at, data]
+      properties:
+        id: { type: string, example: evt_3fQ1 }
+        type: { type: string, enum: [charge.captured, charge.failed, charge.refunded, charge.expired] }
+        created_at: { type: string, format: date-time }
+        data:
+          type: object
+          required: [charge]
+          properties:
+            charge: { $ref: '#/components/schemas/Charge' }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [unauthorized, forbidden, not_found, validation_error, grant_not_found, grant_revoked, grant_expired, grant_exceeded, wrong_merchant, token_invalid, token_expired, token_already_used, no_payment_method, provider_not_supported_by_merchant, payment_failed, provider_unavailable, idempotency_conflict]
+            message: { type: string }
+            provider_code: { type: string, description: 'Solo en `payment_failed`: el código del proveedor (ej. Transbank `-96`).' }
+            remaining: { type: integer, description: 'Solo en `grant_exceeded`: saldo del permiso.' }
+            charge_id: { type: string, description: 'En `payment_failed` y `provider_unavailable`: el cargo que quedó.' }
+          additionalProperties: true
+      example:
+        error: { code: grant_exceeded, message: El cargo supera el saldo del permiso, remaining: 10 }

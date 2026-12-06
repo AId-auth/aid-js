@@ -1,0 +1,31 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Aid",
+  "colors": {
+    "primary": "#1F6F5C",
+    "light": "#5FBFA4",
+    "dark": "#17594A"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Empezar",
+        "pages": ["index", "quickstart"]
+      },
+      {
+        "group": "Guías",
+        "pages": ["guias/errores", "guias/webhooks", "guias/modo-a", "guias/probar"]
+      },
+      {
+        "group": "Referencia de la API",
+        "openapi": "openapi.yaml"
+      }
+    ]
+  },
+  "api": {
+    "examples": {
+      "languages": ["curl", "python", "javascript"]
+    }
+  }
+}
