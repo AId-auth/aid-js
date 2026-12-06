@@ -16,6 +16,15 @@ const RESOURCE = (process.env.MCP_RESOURCE_URL ?? 'http://localhost:3333/mcp').r
 const ISSUER = process.env.AID_ISSUER ?? AID_API_URL;
 const SCOPE = 'aid:agent';
 
+if (devNoAuth()) {
+  // NODE_ENV puede faltar en un deploy sin el Dockerfile; la URL pública del MCP dice si está expuesto.
+  const { hostname } = new URL(RESOURCE);
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname)) {
+    throw new Error(`AID_DEV_NO_AUTH=1 solo se acepta con MCP_RESOURCE_URL en localhost, no en ${hostname}: cualquiera podría usar el MCP`);
+  }
+  console.warn('ATENCIÓN: AID_DEV_NO_AUTH=1. El MCP NO pide token: cualquiera que llegue a este puerto lo usa sin conectarse. Solo para local.');
+}
+
 // En Railway un default de localhost no falla al partir: falla después, cuando nadie puede conectarse y no se ve por qué.
 if (process.env.NODE_ENV === 'production') {
   for (const name of ['MCP_RESOURCE_URL', 'AID_ISSUER']) {

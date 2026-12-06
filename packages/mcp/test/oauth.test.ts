@@ -163,3 +163,14 @@ test('en producción no parte sin MCP_RESOURCE_URL ni AID_ISSUER, con AID_ISSUER
     assert.match(out.stderr, message, why);
   }
 });
+
+test('AID_DEV_NO_AUTH=1 solo parte con MCP_RESOURCE_URL en localhost, y avisa fuerte al partir', () => {
+  for (const host of ['localhost:3333', '127.0.0.1:3333', '[::1]:3333']) {
+    const out = loadConfig({ AID_DEV_NO_AUTH: '1', MCP_RESOURCE_URL: `http://${host}/mcp` });
+    assert.equal(out.status, 0, host);
+    assert.match(out.stderr, /ATENCIÓN: AID_DEV_NO_AUTH=1/, host);
+  }
+  const out = loadConfig({ AID_DEV_NO_AUTH: '1', MCP_RESOURCE_URL: 'https://mcp.aid.example/mcp' });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /AID_DEV_NO_AUTH=1 solo se acepta con MCP_RESOURCE_URL en localhost/);
+});

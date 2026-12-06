@@ -138,4 +138,4 @@ export const httpServer = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT ?? 3333);
-httpServer.listen(port, () => console.log(`MCP de Aid en http://localhost:${port}/mcp${devNoAuth() ? ' (sin OAuth: AID_DEV_NO_AUTH=1)' : ''}`));
+httpServer.listen(port, () => console.log(`MCP de Aid en http://localhost:${port}/mcp`));
