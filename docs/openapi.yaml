@@ -10,10 +10,10 @@ info:
     **Fail-closed:** ante cualquier error, o si Aid no responde, la tienda no despacha.
 servers:
   - url: '{base_url}'
-    description: API de Aid (o la API mock con MOCK_MODE=true)
+    description: API de Aid (o la API mock con MOCK_MODE=true, en http://localhost:3000)
     variables:
       base_url:
-        default: http://localhost:3000
+        default: https://api-production-39434c67.up.railway.app
 security:
   - secretKey: []
 tags:
@@ -107,9 +107,17 @@ paths:
       tags: [Cobros]
       operationId: refundCharge
       summary: Devolver
-      description: Devolución total (sin `amount`) o parcial. Modos A y B.
+      description: |
+        Devolución total (sin `amount`, devuelve lo que queda) o parcial. Solo cargos `captured` o `partially_refunded`.
+        Modo B devuelve en el medio de pago; modo A solo libera el presupuesto del permiso (la tienda devuelve en su pasarela).
+        Con `Idempotency-Key`, un reintento con la misma clave nunca devuelve dos veces. Payku solo acepta devolución total.
       parameters:
         - $ref: '#/components/parameters/ChargeId'
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Clave única de esta devolución (1 a 255 caracteres). Recomendado.
+          schema: { type: string, maxLength: 255, example: ref_ord_8f2c1a_1 }
       requestBody:
         required: false
         content:
@@ -123,8 +131,15 @@ paths:
               schema: { $ref: '#/components/schemas/Charge' }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '402': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '503':
+          description: '`provider_unavailable`: el banco no confirmó. La devolución queda en revisión con `refund_id` y el monto retenido.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /charges/{id}:
     get:
       tags: [Cobros]
@@ -265,11 +280,13 @@ components:
           properties:
             code:
               type: string
-              enum: [unauthorized, forbidden, not_found, validation_error, grant_not_found, grant_revoked, grant_expired, grant_exceeded, wrong_merchant, token_invalid, token_expired, token_already_used, no_payment_method, provider_not_supported_by_merchant, payment_failed, provider_unavailable, idempotency_conflict]
+              enum: [unauthorized, forbidden, not_found, validation_error, grant_not_found, grant_revoked, grant_expired, grant_exceeded, wrong_merchant, token_invalid, token_expired, token_already_used, no_payment_method, provider_not_supported_by_merchant, payment_failed, provider_unavailable, idempotency_conflict, rate_limited, payload_too_large]
             message: { type: string }
             provider_code: { type: string, description: 'Solo en `payment_failed`: el código del proveedor (ej. Transbank `-96`).' }
             remaining: { type: integer, description: 'Solo en `grant_exceeded`: saldo del permiso.' }
             charge_id: { type: string, description: 'En `payment_failed` y `provider_unavailable`: el cargo que quedó.' }
+            refund_id: { type: string, description: 'En `provider_unavailable` de una devolución: la devolución que quedó en revisión.' }
+            refundable: { type: integer, description: 'En `validation_error` de una devolución: cuánto queda por devolver.' }
           additionalProperties: true
       example:
         error: { code: grant_exceeded, message: El cargo supera el saldo del permiso, remaining: 10 }

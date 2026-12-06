@@ -19,7 +19,7 @@
       },
       {
         "group": "Guías",
-        "pages": ["guias/errores", "guias/webhooks", "guias/modo-a", "guias/probar"]
+        "pages": ["guias/errores", "guias/webhooks", "guias/devoluciones", "guias/modo-a", "guias/probar"]
       },
       {
         "group": "Referencia de la API",

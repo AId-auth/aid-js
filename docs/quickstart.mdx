@@ -10,24 +10,28 @@ El agente llega a tu checkout con un token de Aid. Tu backend calcula el monto c
     Aid te entrega una **secret key** (`sk_...`) al registrar tu tienda. Va solo en tu backend, nunca en el navegador.
 
     ```bash .env
-    AID_SECRET_KEY=sk_test_demo
-    AID_API_URL=http://localhost:3000
+    AID_SECRET_KEY=sk_...                  # la que te entregó Aid
+    AID_API_URL=https://api-production-39434c67.up.railway.app
     ```
 
     <Info>
-    `sk_test_demo` funciona contra la API mock. Ver [Probar en local](/guias/probar).
+    Para integrar sin tarjetas ni banco, usa la API mock con `AID_SECRET_KEY=sk_test_demo` y `AID_API_URL=http://localhost:3000`. Ver [Probar en local](/guias/probar).
     </Info>
 
-    En JavaScript, instala el SDK:
+    En JavaScript, instala el SDK. Todavía no está en npm: se instala desde GitHub, fijado a un commit, y se compila al instalarse.
 
-    <CodeGroup>
-    ```bash npm
-    npm install @aid-auth/node
-    ```
     ```bash pnpm
-    pnpm add @aid-auth/node
+    pnpm add "github:AId-auth/aid-js#3cf6c49dd0741d92be91c76b8897bc8877e7a6d8&path:packages/node"
     ```
-    </CodeGroup>
+
+    pnpm no corre scripts de dependencias de git sin permiso. Autoriza el SDK en `pnpm-workspace.yaml`:
+
+    ```yaml pnpm-workspace.yaml
+    allowBuilds:
+      "@aid-auth/node@https://codeload.github.com/AId-auth/aid-js/tar.gz/3cf6c49dd0741d92be91c76b8897bc8877e7a6d8#path:packages/node": true
+    ```
+
+    Si despliegas en Vercel, fija también `"packageManager": "pnpm@12.26.0"` en tu `package.json`: con pnpm 10, el que usa Vercel por defecto, la instalación falla.
 
     En otros lenguajes es una llamada HTTP: no hace falta SDK.
   </Step>
@@ -42,9 +46,9 @@ El agente llega a tu checkout con un token de Aid. Tu backend calcula el monto c
     ```ts TypeScript
     import { Aid, AidError } from '@aid-auth/node';
 
-    // Lee AID_SECRET_KEY y AID_API_URL. En /charges Aid puede esperar hasta 45 s al banco:
-    // no uses el timeout por defecto del SDK (3 s).
-    const aid = new Aid({ timeoutMs: 55_000 });
+    // Lee AID_SECRET_KEY y AID_API_URL. charges.create espera hasta 55 s por defecto,
+    // porque Aid puede esperar hasta 45 s al banco. El resto de las llamadas corta a los 3 s.
+    const aid = new Aid();
 
     export async function checkout(token: string, items: { product_id: string; quantity: number }[]) {
       const cart = items.map((i) => ({ name: nombre(i.product_id), quantity: i.quantity, unitAmount: precio(i.product_id) }));
@@ -158,10 +162,11 @@ El agente llega a tu checkout con un token de Aid. Tu backend calcula el monto c
 </Steps>
 
 <Warning>
-**Fail-closed.** Despacha solo si el cargo vuelve `captured` con tu monto. Si Aid no responde, se demora o devuelve algo que no esperabas, no despaches: el SDK lo convierte en `provider_unavailable`. Por defecto el SDK corta a los 3 s; con `POST /charges` súbelo a 55 s (`timeoutMs`), o se cortan compras que Aid sí cobró.
+**Fail-closed.** Despacha solo si el cargo vuelve `captured` con tu monto. Si Aid no responde, se demora o devuelve algo que no esperabas, no despaches: el SDK lo convierte en `provider_unavailable`. El SDK espera hasta 55 s en `charges.create` y `charges.refund`, y 3 s en lo demás. Si pasas `timeoutMs`, vale para todas las llamadas: no lo bajes de 55 s si usas `/charges`, o se cortan compras que Aid sí cobró.
 </Warning>
 
 ## Siguientes pasos
 - [Webhooks](/guias/webhooks): entérate de devoluciones y de cobros que se confirmaron después.
+- [Devoluciones](/guias/devoluciones): totales o parciales, sin devolver dos veces.
 - [Modo A](/guias/modo-a): si prefieres cobrar con tu propia pasarela.
 - [Probar en local](/guias/probar) contra la API mock.
