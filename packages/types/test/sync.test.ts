@@ -35,7 +35,7 @@ export type _Sync = [
 ];
 
 test('cada código de error tiene status', () => {
-  assert.equal(ERROR_CODES.length, 17);
+  assert.equal(ERROR_CODES.length, 19);
   for (const code of ERROR_CODES) assert.ok(ERROR_STATUS[code] >= 400);
 });
 
