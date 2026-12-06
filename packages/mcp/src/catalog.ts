@@ -230,21 +230,39 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
   };
   const robotsError = (target: string) => new Error(`El robots.txt de ${new URL(target).host} no deja que AidBot lea esta página.`);
 
+  // Una revisión de DNS por host, no una por cada imagen o script de la página.
+  const publicHosts = new Map<string, Promise<boolean>>();
+  const isPublic = (target: string) => {
+    const httpUrl = target.replace(/^ws(s?):/, 'http$1:');
+    const { protocol, host } = new URL(httpUrl);
+    const key = `${protocol}//${host}`;
+    if (!publicHosts.has(key)) publicHosts.set(key, assertPublicUrl(httpUrl).then(() => true, () => false));
+    return publicHosts.get(key)!;
+  };
+
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ userAgent: USER_AGENT });
+    // Sin service workers: sus pedidos no pasan por route y podrían llegar a la red interna.
+    const context = await browser.newContext({ userAgent: USER_AGENT, serviceWorkers: 'block' });
+    const page = await context.newPage();
     let blockedByRobots: string | null = null;
     // Lo que pida la página (scripts, llamadas a APIs) pasa por la revisión de direcciones internas,
     // y cada página que se abre (también la de resultados de búsqueda) por el robots.txt.
+    // shortcut: route no ve los saltos de redirección: una imagen que redirige a una IP interna se pide igual (sin que leamos la respuesta). Para cerrarlo, pasar Chromium por un proxy que revise cada salto.
     await page.route('**/*', async (route) => {
       const req = route.request();
-      if (!(await assertPublicUrl(req.url()).then(() => true, () => false))) return route.abort();
+      if (!(await isPublic(req.url()))) return route.abort();
       if (req.isNavigationRequest() && req.frame() === page.mainFrame() && !(await allowed(req.url()))) {
         blockedByRobots = req.url();
         return route.abort();
       }
       return route.continue();
+    });
+    // Los WebSocket no pasan por route.
+    await page.routeWebSocket(/.*/, async (ws) => {
+      if (await isPublic(ws.url())) ws.connectToServer();
+      else await ws.close();
     });
     const open = async (target: string) => {
       await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch((err) => {
@@ -274,7 +292,7 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
       // Las tiendas que arman los resultados sin cambiar de página no pasan por route: se revisa dónde quedó.
       if (blockedByRobots || !(await allowed(page.url()))) throw robotsError(blockedByRobots ?? page.url());
     }
-    // shortcut: route no ve los saltos de una redirección; se revisa solo dónde terminó la página.
+    // La página principal pudo terminar en otra dirección después de redirigir: se revisa dónde quedó.
     await assertPublicUrl(page.url());
 
     const products = productsFromJsonLd(await jsonLd(), page.url()).slice(0, LIMIT);
