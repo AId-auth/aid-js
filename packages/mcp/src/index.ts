@@ -109,12 +109,25 @@ function buildServer(accessToken: string | undefined) {
   return server;
 }
 
+// Clientes web como MCP Inspector llaman desde otro origen: el navegador primero pregunta (OPTIONS) y después solo deja
+// leer los headers expuestos. El token va en un header y no en una cookie, así que abrir CORS no presta la sesión de nadie.
+const CORS = new Headers({
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, DELETE',
+  'access-control-allow-headers': 'Authorization, Content-Type, mcp-session-id, mcp-protocol-version',
+  'access-control-expose-headers': 'WWW-Authenticate',
+});
+
 // Sin estado: un servidor y un transporte nuevos por request, como recomienda el SDK para HTTP sin sesión.
 export const httpServer = createServer(async (req, res) => {
-  if (METADATA_PATHS.includes(req.url!)) {
+  const path = req.url!.split('?', 1)[0];
+  if (METADATA_PATHS.includes(path)) {
     return res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }).end(JSON.stringify(protectedResourceMetadata));
   }
-  if (req.url !== '/mcp') return res.writeHead(404).end();
+  if (path !== '/mcp') return res.writeHead(404).end();
+  res.setHeaders(CORS);
+  // El navegador no manda el token en el preflight: pedirlo acá cortaría a los clientes web antes de empezar.
+  if (req.method === 'OPTIONS') return res.writeHead(204).end();
   // Un error sin capturar acá bota el proceso entero, y con él a todos los que están usando el MCP.
   try {
     let accessToken: string | undefined;

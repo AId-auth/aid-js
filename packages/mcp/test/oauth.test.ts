@@ -103,6 +103,22 @@ test('la metadata del recurso protegido (RFC 9728) está en la ruta con /mcp y e
   }
 });
 
+test('las rutas no miran el query string', async () => {
+  assert.equal((await realFetch(`${mcpBaseUrl}/.well-known/oauth-protected-resource/mcp?x=1`)).status, 200);
+  assert.equal((await realFetch(`${mcpBaseUrl}/mcp?x=1`, { method: 'POST' })).status, 401);
+});
+
+test('clientes web (MCP Inspector): OPTIONS responde 204 con CORS sin pedir token, y el 401 deja leer WWW-Authenticate', async () => {
+  const preflight = await realFetch(`${mcpBaseUrl}/mcp`, { method: 'OPTIONS' });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  assert.equal(preflight.headers.get('access-control-allow-headers'), 'Authorization, Content-Type, mcp-session-id, mcp-protocol-version');
+  const unauthorized = await callTool();
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get('access-control-allow-origin'), '*');
+  assert.equal(unauthorized.headers.get('access-control-expose-headers'), 'WWW-Authenticate');
+});
+
 test('sin token: 401 con la dirección de la metadata, para que Claude parta el flujo OAuth', async () => {
   apiCalls.length = 0;
   const res = await callTool();
@@ -145,6 +161,7 @@ test('token bueno: la tool corre y el mismo token va a la API, sin volver al mod
   apiCalls.length = 0;
   const res = await callTool(token);
   assert.equal(res.status, 200);
+  assert.equal(res.headers.get('access-control-allow-origin'), '*', 'el navegador deja leer la respuesta');
   const body = await res.text();
   assert.match(body, /pending/);
   assert.ok(!body.includes(token));

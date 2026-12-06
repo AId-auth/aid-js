@@ -36,6 +36,7 @@ Aid es el servidor de autorización (kb/specs/contrato.md, "Conexión del MCP co
 Para agregarlo:
 - claude.ai o Claude Desktop: Configuración → Conectores → Agregar conector personalizado → la URL de `MCP_RESOURCE_URL`.
 - Claude Code: `claude mcp add --transport http aid <MCP_RESOURCE_URL>` y después `/mcp` → Authenticate.
+- MCP Inspector u otro cliente web: `/mcp` responde CORS (`OPTIONS` da `204` sin token y los `401` exponen `WWW-Authenticate`).
 
 En la API tienen que calzar: `MCP_RESOURCE_URL` (la misma del MCP), `AID_ISSUER` (su URL pública) y `APP_URL` (la app con `/conectar`). Con `AUTH_STUB=false`, la API exige el token en `/agent/*`.
 
