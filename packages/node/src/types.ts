@@ -28,7 +28,11 @@ export type ErrorCode =
   | 'grant_not_found' | 'grant_revoked' | 'grant_expired' | 'grant_exceeded'
   | 'wrong_merchant' | 'token_invalid' | 'token_expired' | 'token_already_used'
   | 'no_payment_method' | 'provider_not_supported_by_merchant'
-  | 'payment_failed' | 'provider_unavailable' | 'idempotency_conflict';
+  | 'payment_failed' | 'provider_unavailable' | 'idempotency_conflict'
+  /** 429: demasiadas solicitudes. Aid no procesó nada: reintenta después de `retryAfterSeconds`. */
+  | 'rate_limited'
+  /** 413: el body supera el límite de Aid (por ejemplo, un carrito enorme). Aid no procesó nada. */
+  | 'payload_too_large';
 
 /** Los mismos tipos en camelCase, como los ve quien usa el SDK. */
 export interface CartItem { name: string; quantity: number; unitAmount: number }

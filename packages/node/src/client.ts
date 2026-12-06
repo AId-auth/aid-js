@@ -126,6 +126,7 @@ export class Aid {
     }
 
     if (!res.ok) {
+      const retryAfter = res.status === 429 ? retryAfterSeconds(res.headers) : null;
       const err = (json as { error?: { code?: unknown; message?: unknown; provider_code?: unknown } } | undefined)?.error;
       if (err && typeof err.code === 'string') {
         throw new AidError(
@@ -133,8 +134,12 @@ export class Aid {
           typeof err.message === 'string' ? err.message : err.code,
           res.status,
           err.provider_code == null ? null : String(err.provider_code),
+          retryAfter,
         );
       }
+      // Sin un error de Aid en el body (por ejemplo, lo cortó un proxy): 429 y 413 igual se sabe qué son.
+      if (res.status === 429) throw new AidError('rate_limited', 'Demasiadas solicitudes a Aid, intenta más tarde', 429, null, retryAfter);
+      if (res.status === 413) throw new AidError('payload_too_large', 'El body supera el límite de Aid', 413);
       throw new AidError('provider_unavailable', `Aid respondió ${res.status} sin un error válido`, res.status >= 500 ? res.status : 503);
     }
 
@@ -143,6 +148,21 @@ export class Aid {
     }
     return toCharge(json);
   }
+}
+
+/**
+ * Segundos de espera de un 429: `Retry-After` (segundos o fecha HTTP) o, si falta, el `t=` del header `RateLimit`
+ * (formato IETF draft-8, el que manda la API: `"60-in-1min"; r=0; t=42`). null si no viene ninguno.
+ */
+export function retryAfterSeconds(headers: Headers, now = Date.now()): number | null {
+  const retryAfter = headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    if (/^\d+$/.test(retryAfter)) return Number(retryAfter);
+    const at = Date.parse(retryAfter);
+    if (!Number.isNaN(at)) return Math.max(0, Math.ceil((at - now) / 1000));
+  }
+  const t = /(?:^|[;,\s])t=(\d+)/.exec(headers.get('ratelimit') ?? '');
+  return t ? Number(t[1]) : null;
 }
 
 function assertAmount(amount: number) {

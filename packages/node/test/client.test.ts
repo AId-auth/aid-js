@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Aid, AidError } from '../src/index.ts';
+import { retryAfterSeconds } from '../src/client.ts';
 
 const wireCharge = (over: Record<string, unknown> = {}) => ({
   id: 'ch_1', merchant_id: 'mer_1', grant_id: 'gr_1', order_id: 'ord_1',
@@ -119,6 +120,48 @@ test('fail-closed: error de red, 500 sin JSON o respuesta que no es Charge', asy
     const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: fakeFetch(respond).fn });
     await assert.rejects(aid.charges.create(params), { code: 'provider_unavailable' });
   }
+});
+
+test('429 de Aid: rate_limited con los segundos de espera (Retry-After o RateLimit)', async () => {
+  const tooMany = (headers: Record<string, string>) =>
+    new Response(JSON.stringify({ error: { code: 'rate_limited', message: 'Demasiadas solicitudes, intenta más tarde' } }), {
+      status: 429, headers: { 'content-type': 'application/json', ...headers },
+    });
+  for (const [headers, seconds] of [
+    [{ 'retry-after': '30' }, 30],
+    [{ ratelimit: '"300-in-1min"; r=0; t=42' }, 42],
+    [{}, null],
+  ] as const) {
+    const aid = new Aid({ secretKey: 'sk_test', baseUrl: 'https://mock.aid', fetch: fakeFetch(() => tooMany(headers)).fn });
+    await assert.rejects(aid.charges.create(params), (e: unknown) => {
+      assert.ok(e instanceof AidError);
+      assert.equal(e.code, 'rate_limited');
+      assert.equal(e.status, 429);
+      assert.equal(e.retryAfterSeconds, seconds);
+      return true;
+    });
+  }
+});
+
+test('Retry-After también puede ser una fecha HTTP', () => {
+  const now = Date.parse('2026-12-06T07:00:00Z');
+  const h = new Headers({ 'retry-after': 'Sun, 06 Dec 2026 07:00:10 GMT' });
+  assert.equal(retryAfterSeconds(h, now), 10);
+  assert.equal(retryAfterSeconds(new Headers({ 'retry-after': 'mañana' }), now), null);
+});
+
+test('413 de Aid: payload_too_large', async () => {
+  const f = fakeFetch(() => json({ error: { code: 'payload_too_large', message: 'Body demasiado grande' } }, 413));
+  const aid = new Aid({ secretKey: 'sk_test', baseUrl: 'https://mock.aid', fetch: f.fn });
+  await assert.rejects(aid.charges.create(params), { code: 'payload_too_large', status: 413, retryAfterSeconds: null });
+});
+
+test('429 o 413 sin un error de Aid en el body (un proxy) igual se mapean, no como provider_unavailable', async () => {
+  const plain = (status: number, headers: Record<string, string> = {}) =>
+    new Aid({ secretKey: 'sk_test', baseUrl: 'https://mock.aid', fetch: fakeFetch(() => new Response('Too Many Requests', { status, headers })).fn });
+  await assert.rejects(plain(429, { 'retry-after': '5' }).verify(params), { code: 'rate_limited', status: 429, retryAfterSeconds: 5 });
+  await assert.rejects(plain(413).verify(params), { code: 'payload_too_large', status: 413 });
+  await assert.rejects(plain(502).verify(params), { code: 'provider_unavailable', status: 502 });
 });
 
 test('valida antes de llamar: monto entero positivo, CLP, token y orderId', async () => {

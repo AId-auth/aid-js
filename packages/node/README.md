@@ -28,6 +28,8 @@ Todo error es un `AidError` con `code` de la tabla de `specs/contrato.md` (`gran
 
 **Fail-closed.** Si Aid no responde a tiempo (`timeoutMs`, 3 s por defecto; con `charges.create` usa 55 s porque Aid puede esperar hasta 45 s al banco), hay error de red o la respuesta no se entiende, se lanza `provider_unavailable` (503). No despaches. Tu backend puede reintentar con el mismo `orderId` y los mismos datos (token incluido): va como `Idempotency-Key` y Aid no cobra dos veces.
 
+**Límites de Aid.** Con `rate_limited` (429), Aid no procesó nada (no cobró ni gastó el token): reintenta con el mismo `orderId` después de `err.retryAfterSeconds` segundos (viene de `Retry-After` o `RateLimit`; `null` si Aid no lo dice). Con `payload_too_large` (413) el body supera el límite de Aid, normalmente por un carrito enorme: reintentar igual no sirve.
+
 ## Desarrollo
 ```sh
 corepack pnpm install
