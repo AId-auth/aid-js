@@ -1,0 +1,61 @@
+---
+title: "Conectar tu agente"
+description: "Dale a tu agente de IA permisos para comprar, sin entregarle tu tarjeta."
+---
+
+El MCP de Aid le da a un agente de IA (Claude u otro cliente MCP) cuatro herramientas: ver productos, pedir permiso, saber si se aprobó y comprar. El agente **nunca ve tu tarjeta ni el token de pago**, y no puede gastar más de lo que apruebes.
+
+## Cómo funciona una compra
+
+<Steps>
+  <Step title="Le encargas una compra">
+    Por ejemplo: "Cómprame unas zapatillas para correr, máximo 40 mil".
+  </Step>
+  <Step title="El agente te pide permiso">
+    Antes de buscar, el agente pide un permiso con tu presupuesto (`request_permission`). El monto sale de lo que dijiste, no de lo que el agente leyó en una tienda.
+  </Step>
+  <Step title="Apruebas en tu teléfono">
+    Te llega el aviso, abres la app de Aid y apruebas con Face ID, tu huella o el código del teléfono. Puedes bajar el monto o el plazo antes de aprobar.
+  </Step>
+  <Step title="El agente busca y compra">
+    Con `browse_store` busca, y con `pay_at_store` compra en una tienda que trabaja con Aid. La tienda le pregunta a Aid antes de cobrar, y Aid rechaza todo lo que se pase de tu permiso.
+  </Step>
+</Steps>
+
+Puedes revocar el permiso, o desconectar al agente, en cualquier momento desde la app.
+
+## Conectar Claude
+
+La conexión usa OAuth: Aid es quien te identifica. Entras con tu passkey y apruebas en la pantalla "Claude quiere conectarse a Aid", que muestra a qué sitio vuelves.
+
+<Tabs>
+  <Tab title="claude.ai o Claude Desktop">
+    Configuración → Conectores → Agregar conector personalizado, y pega la URL del MCP de Aid, que termina en `/mcp` (por ejemplo `https://mcp.ejemplo.cl/mcp`; la real se publica al desplegar).
+  </Tab>
+  <Tab title="Claude Code">
+    ```bash
+    claude mcp add --transport http aid https://mcp.ejemplo.cl/mcp   # la URL del MCP, termina en /mcp
+    ```
+    Después, en Claude Code, `/mcp` → `aid` → Authenticate.
+  </Tab>
+</Tabs>
+
+<Info>
+Al conectarse, el agente solo puede **pedirte** permisos. No puede gastar nada sin tu aprobación.
+</Info>
+
+## Probar en local
+
+Contra la [API mock](/guias/probar), que no emite tokens, levanta el MCP sin OAuth:
+
+```bash
+cd aid-js/packages/mcp
+AID_DEV_NO_AUTH=1 AID_DEV_ALLOW_LOCALHOST=1 AID_API_URL=http://localhost:3000 pnpm start
+claude mcp add --transport http aid http://localhost:3333/mcp
+```
+
+<Warning>
+`AID_DEV_NO_AUTH=1` deja usar el MCP sin token. Solo funciona con el MCP en `localhost` y fuera de producción.
+</Warning>
+
+Las herramientas, sus entradas y sus respuestas están en [Herramientas del agente](/agentes/tools).
