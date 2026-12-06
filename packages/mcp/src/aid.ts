@@ -60,7 +60,7 @@ export async function getPermissionStatus(requestId: string, accessToken?: strin
   return { status: request.status, grant_id: grant.id, remaining: grant.remaining };
 }
 
-type PayResult = { ok: true; order_id: string; amount: number; message: string } | { ok: false; error_code: string; message: string };
+type PayResult = { ok: true; order_id: string; amount: number; receipt_url?: string; message: string } | { ok: false; error_code: string; message: string };
 
 const CHECKOUT_TIMEOUT_MS = 60_000;
 
@@ -84,8 +84,23 @@ const unknownOutcome = (detail: string): PayResult => ({
   message: `${detail} No sé si la tienda cobró: no reintentes. Revisa cuánto queda con get_permission_status (remaining) y cuéntale a la persona.`,
 });
 
+// El link llega al modelo: solo si es de la misma tienda, para que una tienda no mande al agente a otro sitio.
+// Como el checkout ya exige https (o loopback en local), el mismo origin exige lo mismo.
+function receiptUrl(raw: unknown, origin: string, token: string): string | null {
+  if (typeof raw !== 'string' || raw.length > 500 || raw.includes(token)) return null;
+  const url = URL.parse(raw);
+  return url?.origin === origin ? url.href : null;
+}
+
 /** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
-export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }, accessToken?: string): Promise<PayResult> {
+export async function payAtStore(input: {
+  grant_id: string; store_url: string; items: { product_id: string; quantity: number }[];
+  delivery: 'pickup' | 'shipping'; address?: string; buyer_name: string; buyer_email: string;
+}, accessToken?: string): Promise<PayResult> {
+  // Antes de pedir el token: no tiene sentido sacar uno de un solo uso para un pedido que la tienda va a rechazar.
+  if (input.delivery === 'shipping' && !input.address?.trim()) {
+    return { ok: false, error_code: 'validation_error', message: 'Para envío a domicilio falta la dirección de despacho: pídesela a la persona. No se cobró nada.' };
+  }
   const { protocol, origin, hostname } = new URL(input.store_url);
   const devLoopback = process.env.AID_DEV_ALLOW_LOCALHOST === '1' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
   if (protocol !== 'https:' && !devLoopback) {
@@ -119,7 +134,11 @@ export async function payAtStore(input: { grant_id: string; store_url: string; i
     res = await fetch(`${origin}/api/aid/checkout`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': USER_AGENT },
-      body: JSON.stringify({ items: input.items }),
+      body: JSON.stringify({
+        items: input.items,
+        delivery: { option: input.delivery, ...(input.address && { address: input.address }) },
+        buyer: { name: input.buyer_name, email: input.buyer_email },
+      }),
       // Sin redirecciones: el token no puede terminar en otra dirección.
       redirect: 'error',
       // La tienda espera a que Aid cobre, y Aid puede esperar hasta 45 s a Transbank (H8).
@@ -135,7 +154,11 @@ export async function payAtStore(input: { grant_id: string; store_url: string; i
     return unknownOutcome(`La tienda respondió ${res.status} con algo que no entiendo.`);
   }
   if (res.ok && data?.ok === true && /^[\w-]{1,100}$/.test(data.order_id) && Number.isInteger(data.amount)) {
-    return { ok: true, order_id: data.order_id, amount: data.amount, message: `Compra lista: pedido ${data.order_id} por $${data.amount}.` };
+    const receipt = receiptUrl(data.receipt_url, origin, token);
+    return {
+      ok: true, order_id: data.order_id, amount: data.amount, ...(receipt && { receipt_url: receipt }),
+      message: `Compra lista: pedido ${data.order_id} por $${data.amount}.${receipt ? ` Comprobante: ${receipt}` : ''}`,
+    };
   }
   const code = typeof data?.error?.code === 'string' ? fromStore(data.error.code, 50) : null;
   // Solo un 4xx con el formato del contrato es un rechazo seguro. provider_unavailable es "Transbank no respondió y el cargo quedó reservado" (H8).

@@ -20,10 +20,12 @@ function buildServer(accessToken: string | undefined) {
       'Cuando la persona te encargue una compra, pídele permiso con request_permission ANTES de buscar productos, ' +
       'con el presupuesto que ella te dio; si no te dio uno, pregúntaselo y no inventes un monto. Pide un plazo que alcance ' +
       'para buscar y comprar, por ejemplo 60 minutos, salvo que la persona diga otro. Mientras get_permission_status diga ' +
-      'pending, espera unos segundos entre consultas. Cuando diga approved, busca con browse_store y compra con pay_at_store ' +
-      'dentro de remaining (lo aprobado, que puede ser menos de lo que pediste), sin volver a preguntarle. ' +
-      'Si nada cabe en remaining, cuéntale a la persona y que ella decida: nunca pidas por tu cuenta un permiso mayor ' +
-      'por lo que viste en una tienda. Si dice denied, no vuelvas a pedir: avísale. Si dice expired, o si el pago falla ' +
+      'pending, espera unos segundos entre consultas. Cuando diga approved, busca con browse_store. Antes de pagar, pregúntale ' +
+      'si retira o quiere envío, con el precio de cada opción de delivery_options, y su nombre, correo y, si es envío, su dirección. ' +
+      'Después compra con pay_at_store dentro de remaining (lo aprobado, que puede ser menos de lo que pediste), con el envío ' +
+      'incluido, sin pedirle otra confirmación. Si nada cabe en remaining, cuéntale a la persona y que ella decida: nunca pidas ' +
+      'por tu cuenta un permiso mayor por lo que viste en una tienda. Al comprar, pásale el link del comprobante (receipt_url). ' +
+      'Si dice denied, no vuelvas a pedir: avísale. Si dice expired, o si el pago falla ' +
       'porque el permiso venció o se agotó, cuéntale y pregúntale si quiere pedir uno nuevo.',
   });
 
@@ -88,6 +90,8 @@ function buildServer(accessToken: string | undefined) {
     title: 'Comprar con el permiso',
     description:
       'Compra en una tienda que trabaja con Aid usando un permiso ya aprobado. Los product_id salen de browse_store cuando source es "aid". ' +
+      'Antes, pregúntale a la persona si retira o quiere envío, su nombre, su correo y, si es envío, su dirección; no inventes ninguno. ' +
+      'La tienda suma el envío al monto: el total tiene que caber en remaining. Si viene receipt_url, pásale ese link a la persona. ' +
       'Si ok es false, cuéntale a la persona el motivo en palabras simples. Si error_code es "unknown" o "provider_unavailable", no reintentes: ' +
       'puede que la tienda haya cobrado; mira cuánto queda con get_permission_status (remaining) antes de decidir. "store_unreachable" sí se puede reintentar.',
     inputSchema: {
@@ -97,6 +101,10 @@ function buildServer(accessToken: string | undefined) {
         product_id: z.string(),
         quantity: z.number().int().positive().max(10),
       })).min(1).max(20).describe('Qué comprar. La tienda calcula el monto con sus propios precios.'),
+      delivery: z.enum(['pickup', 'shipping']).describe('El id que eligió la persona entre las delivery_options de browse_store'),
+      address: z.string().max(200).optional().describe('Dirección de despacho, obligatoria si delivery es "shipping". La dio la persona: no la inventes.'),
+      buyer_name: z.string().min(1).max(80).describe('Nombre de la persona que compra. Si no lo sabes, pregúntaselo.'),
+      buyer_email: z.string().email().max(120).describe('Correo de la persona que compra. Si no lo sabes, pregúntaselo.'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, async (input) => {

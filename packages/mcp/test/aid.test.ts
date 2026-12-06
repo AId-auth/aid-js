@@ -19,33 +19,34 @@ function fakeApi(responses: Record<string, [number, unknown] | Error>) {
 // IP pública escrita tal cual, para que la revisión de direcciones internas no salga a buscar el DNS.
 const store_url = 'https://1.1.1.1';
 const items = [{ product_id: 'ruta', quantity: 1 }];
+const order = { items, delivery: 'pickup' as const, buyer_name: 'Ana Pérez', buyer_email: 'ana@example.com' };
 
 test('pay_at_store: pide el token a Aid, se lo manda solo a la tienda y nunca lo devuelve', async () => {
   const calls = fakeApi({
     'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_secreto_de_prueba', merchant: { domain: '1.1.1.1' } }],
     'POST /api/aid/checkout': [200, { ok: true, order_id: 'ord_1', amount: 39990 }],
   });
-  const out = await payAtStore({ grant_id: 'gr_1', store_url, items });
+  const out = await payAtStore({ grant_id: 'gr_1', store_url, ...order });
   assert.deepEqual(calls[0].body, { merchant_domain: '1.1.1.1' });
   assert.equal(calls[1].headers.authorization, 'Bearer tok_secreto_de_prueba');
-  assert.deepEqual(calls[1].body, { items });
+  assert.deepEqual(calls[1].body, { items, delivery: { option: 'pickup' }, buyer: { name: 'Ana Pérez', email: 'ana@example.com' } });
   assert.equal(out.ok, true);
   assert.ok(!JSON.stringify(out).includes('tok_secreto_de_prueba'));
 });
 
 test('pay_at_store: los rechazos de Aid y de la tienda vuelven como motivo, sin lanzar', async () => {
   const calls = fakeApi({ 'POST /agent/grants/gr_1/tokens': [403, { error: { code: 'grant_revoked', message: 'El permiso fue revocado' } }] });
-  assert.deepEqual(await payAtStore({ grant_id: 'gr_1', store_url, items }), { ok: false, error_code: 'grant_revoked', message: 'El permiso fue revocado' });
+  assert.deepEqual(await payAtStore({ grant_id: 'gr_1', store_url, ...order }), { ok: false, error_code: 'grant_revoked', message: 'El permiso fue revocado' });
   assert.equal(calls.length, 1, 'sin token no se llama a la tienda');
 
   fakeApi({
     'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_de_prueba_1234', merchant: { domain: '1.1.1.1' } }],
     'POST /api/aid/checkout': [402, { ok: false, error: { code: 'grant_exceeded', message: 'El cargo supera el saldo del permiso' } }],
   });
-  assert.deepEqual(await payAtStore({ grant_id: 'gr_1', store_url, items }), { ok: false, error_code: 'grant_exceeded', message: 'Texto de la tienda: "El cargo supera el saldo del permiso"' });
+  assert.deepEqual(await payAtStore({ grant_id: 'gr_1', store_url, ...order }), { ok: false, error_code: 'grant_exceeded', message: 'Texto de la tienda: "El cargo supera el saldo del permiso"' });
 });
 
-const pay = () => payAtStore({ grant_id: 'gr_1', store_url, items });
+const pay = () => payAtStore({ grant_id: 'gr_1', store_url, ...order });
 const checkout = (response: [number, unknown] | Error) => fakeApi({ 'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_secreto_de_prueba', merchant: { domain: '1.1.1.1' } }], 'POST /api/aid/checkout': response });
 const errorCode = (out: Awaited<ReturnType<typeof payAtStore>>) => (out.ok ? null : out.error_code);
 
@@ -64,8 +65,8 @@ test('pay_at_store: si pudo haber cobrado responde unknown, para que el agente n
 
 test('pay_at_store: el token solo viaja por https y a la tienda que Aid confirmó', async () => {
   let calls = fakeApi({});
-  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url: 'http://1.1.1.1', items })), 'validation_error');
-  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url: 'https://10.0.0.5', items })), 'validation_error');
+  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url: 'http://1.1.1.1', ...order })), 'validation_error');
+  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url: 'https://10.0.0.5', ...order })), 'validation_error');
   assert.equal(calls.length, 0, 'ni siquiera pide el token');
 
   calls = fakeApi({ 'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_secreto_de_prueba', merchant: { domain: 'otra-tienda.cl' } }] });
@@ -75,7 +76,7 @@ test('pay_at_store: el token solo viaja por https y a la tienda que Aid confirm�
   process.env.AID_DEV_ALLOW_LOCALHOST = '1';
   try {
     fakeApi({ 'POST /agent/grants/gr_1/tokens': [200, { token: 'tok_secreto_de_prueba', merchant: { domain: '127.0.0.1' } }], 'POST /api/aid/checkout': [200, { ok: true, order_id: 'ord_1', amount: 1 }] });
-    assert.equal((await payAtStore({ grant_id: 'gr_1', store_url: 'http://127.0.0.1:3100', items })).ok, true, 'http solo en local');
+    assert.equal((await payAtStore({ grant_id: 'gr_1', store_url: 'http://127.0.0.1:3100', ...order })).ok, true, 'http solo en local');
   } finally {
     delete process.env.AID_DEV_ALLOW_LOCALHOST;
   }
@@ -103,6 +104,29 @@ test('pay_at_store: el texto de la tienda llega recortado y sin el token', async
   assert.ok(!out.message.includes('tok_secreto_de_prueba'));
   assert.ok(out.message.includes('[token]'));
   assert.ok(out.message.length < 350);
+});
+
+test('pay_at_store: envío sin dirección no pide token; con dirección, la dirección llega a la tienda', async () => {
+  const calls = fakeApi({});
+  assert.equal(errorCode(await payAtStore({ grant_id: 'gr_1', store_url, ...order, delivery: 'shipping', address: ' ' })), 'validation_error');
+  assert.equal(calls.length, 0, 'ni siquiera pide el token');
+
+  const sent = checkout([200, { ok: true, order_id: 'ord_1', amount: 43980 }]);
+  assert.equal((await payAtStore({ grant_id: 'gr_1', store_url, ...order, delivery: 'shipping', address: 'Av. Matta 123, Santiago' })).ok, true);
+  assert.deepEqual((sent[1].body as any).delivery, { option: 'shipping', address: 'Av. Matta 123, Santiago' });
+});
+
+test('pay_at_store: el comprobante solo llega si es de la misma tienda y sin el token', async () => {
+  checkout([200, { ok: true, order_id: 'ord_1', amount: 39990, receipt_url: 'https://1.1.1.1/pedidos/ord_1' }]);
+  const out = await pay();
+  assert.equal(out.ok && out.receipt_url, 'https://1.1.1.1/pedidos/ord_1');
+  assert.match(out.message, /Comprobante: https:\/\/1\.1\.1\.1\/pedidos\/ord_1/);
+  for (const receipt_url of ['https://otra-tienda.cl/pedidos/ord_1', 'http://1.1.1.1/pedidos/ord_1', 'javascript:alert(1)', 'https://1.1.1.1/r?t=tok_secreto_de_prueba']) {
+    checkout([200, { ok: true, order_id: 'ord_1', amount: 39990, receipt_url }]);
+    const ignored = await pay();
+    assert.equal(ignored.ok, true, receipt_url);
+    assert.ok(!('receipt_url' in ignored) && !ignored.message.includes('Comprobante'), receipt_url);
+  }
 });
 
 test('request_permission: pasa los minutos a segundos y la tienda a su dominio', async () => {
