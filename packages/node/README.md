@@ -36,3 +36,13 @@ corepack pnpm --filter @aid-auth/node build
 ```
 
 Los tipos están copiados del contrato en `src/types.ts` hasta que exista `@aid-auth/types`.
+
+## Publicar en npm
+Hace falta la organización `@aid-auth` en npm (el nombre estaba libre el 2026-12-05) y una cuenta con permiso de publicar.
+```sh
+npm login
+cd packages/node
+npm version patch           # 0.1.0 → 0.1.1
+corepack pnpm publish       # corre tests y build antes (prepublishOnly), sale público
+```
+Después, en `ecommerce`, cambiar `"@aid-auth/node": "link:../aid-js/packages/node"` por `"^0.1.0"`. Probado: la tienda compila con el paquete instalado desde el tarball y sin `../aid-js` al lado, como en Vercel.
