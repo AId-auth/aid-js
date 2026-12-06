@@ -26,7 +26,7 @@ const event = aid.webhooks.verify(rawBody, req.headers['aid-signature'], process
 ## Errores
 Todo error es un `AidError` con `code` de la tabla de `specs/contrato.md` (`grant_exceeded`, `grant_revoked`, `token_invalid`, ...), `status` HTTP y `providerCode` cuando Aid lo manda.
 
-**Fail-closed.** Si Aid no responde en 3 s (`timeoutMs`), hay error de red o la respuesta no se entiende, se lanza `provider_unavailable` (503). No despaches. Se puede reintentar con el mismo `orderId`: va como `Idempotency-Key` y Aid no cobra dos veces.
+**Fail-closed.** Si Aid no responde a tiempo (`timeoutMs`, 3 s por defecto; con `charges.create` usa 55 s porque Aid puede esperar hasta 45 s al banco), hay error de red o la respuesta no se entiende, se lanza `provider_unavailable` (503). No despaches. Tu backend puede reintentar con el mismo `orderId` y los mismos datos (token incluido): va como `Idempotency-Key` y Aid no cobra dos veces.
 
 ## Desarrollo
 ```sh

@@ -1,0 +1,42 @@
+---
+title: "Probar en local"
+description: "Integra contra la API mock de Aid, sin tarjetas ni banco."
+---
+
+La API de Aid tiene un modo mock (`MOCK_MODE=true`) que responde todo el contrato con estado en memoria. Está en el repo `aid-core`.
+
+```bash
+cd aid-core/apps/api
+MOCK_MODE=true PORT=3000 pnpm dev
+```
+
+Trae dos tiendas:
+
+| Tienda | `AID_SECRET_KEY` | Dominio (para pedir tokens) |
+|---|---|---|
+| Tienda Demo | `sk_test_demo` | `demo-store` |
+| Segunda Tienda | `sk_test_second` | `second-store` |
+
+## Conseguir un token de agente
+En producción el token lo pide el agente (el MCP de Aid). En el mock lo pides tú, haciendo de agente y de persona:
+
+```bash
+API=http://localhost:3000
+# 1. El agente pide un permiso de $30.000 por 15 minutos
+REQ=$(curl -s -X POST $API/agent/grant-requests -H 'Content-Type: application/json' \
+  -d '{"description":"Zapatillas","max_amount":30000,"duration_seconds":900}' | jq -r .id)
+# 2. La persona lo aprueba (en el mock no pide biometría)
+GRANT=$(curl -s -X POST $API/grant-requests/$REQ/approve -H 'Content-Type: application/json' -d '{}' | jq -r .grant.id)
+# 3. El agente pide un token para tu tienda
+TOKEN=$(curl -s -X POST $API/agent/grants/$GRANT/tokens -H 'Content-Type: application/json' \
+  -d '{"merchant_domain":"demo-store"}' | jq -r .token)
+```
+
+Con ese `$TOKEN`, sigue el [Quickstart](/quickstart). Cada token sirve para un solo cobro.
+
+## Simular fallas
+- Header `Mock-Outcome: payment_failed` en `/charges`: el banco rechaza (`provider_code: -96`).
+- Header `Mock-Outcome: provider_unavailable`: el banco no responde.
+- `POST /mock/reset` deja todo como recién partido.
+
+Para ver todos los endpoints del mock: `GET /openapi.json` de la API.
