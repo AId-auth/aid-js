@@ -1,0 +1,157 @@
+import { looksLikeCharge, toCharge } from './case.ts';
+import { AidError } from './errors.ts';
+import type { Charge, ChargeParams, ErrorCode, RefundParams, ReportResultParams } from './types.ts';
+import { verifyWebhook, type VerifyWebhookOptions } from './webhooks.ts';
+
+export interface AidOptions {
+  /** Llave secreta de la tienda. Por defecto `process.env.AID_SECRET_KEY`. */
+  secretKey?: string;
+  /** URL de la API de Aid (o de la API mock). Por defecto `process.env.AID_API_URL`. */
+  baseUrl?: string;
+  /** Si Aid no responde en este tiempo, se rechaza (fail-closed). H12: 3 s. */
+  timeoutMs?: number;
+  /** Para tests. */
+  fetch?: typeof fetch;
+}
+
+const DEFAULT_TIMEOUT_MS = 3000;
+
+export class Aid {
+  readonly charges: {
+    /** Modo B: Aid valida el permiso y cobra. `POST /charges`. */
+    create: (params: ChargeParams) => Promise<Charge>;
+    /** Modo A: la tienda cobra después. `POST /charges/:id/result`. */
+    reportResult: (chargeId: string, params: ReportResultParams) => Promise<Charge>;
+    /** Modos A y B. `POST /charges/:id/refund`. */
+    refund: (chargeId: string, params?: RefundParams) => Promise<Charge>;
+    /** Modos A y B. `GET /charges/:id`. */
+    retrieve: (chargeId: string) => Promise<Charge>;
+  };
+
+  readonly webhooks: {
+    /** Verifica `Aid-Signature` y devuelve el evento. Lanza `AidError` si la firma no sirve. */
+    verify: (rawBody: string | Buffer, signatureHeader: string | null | undefined, secret: string, options?: VerifyWebhookOptions) => ReturnType<typeof verifyWebhook>;
+  };
+
+  readonly #secretKey: string;
+  readonly #baseUrl: string;
+  readonly #timeoutMs: number;
+  readonly #fetch: typeof fetch;
+
+  constructor(options: AidOptions = {}) {
+    const secretKey = options.secretKey ?? process.env.AID_SECRET_KEY;
+    const baseUrl = options.baseUrl ?? process.env.AID_API_URL;
+    if (!secretKey) throw new Error('Aid: falta secretKey (o AID_SECRET_KEY)');
+    if (!baseUrl) throw new Error('Aid: falta baseUrl (o AID_API_URL)');
+    this.#secretKey = secretKey;
+    this.#baseUrl = baseUrl.replace(/\/+$/, '');
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+
+    this.charges = {
+      create: (params) => this.#charge('/charges', params),
+      reportResult: async (chargeId, params) => {
+        if (params.status !== 'captured' && params.status !== 'failed') {
+          throw new AidError('validation_error', "status tiene que ser 'captured' o 'failed'", 400);
+        }
+        const body: Record<string, unknown> = { status: params.status };
+        if (params.providerRef !== undefined) body.provider_ref = params.providerRef;
+        return this.#request('POST', `/charges/${encodeId(chargeId)}/result`, body);
+      },
+      refund: async (chargeId, params = {}) => {
+        const body: Record<string, unknown> = {};
+        if (params.amount !== undefined) {
+          assertAmount(params.amount);
+          body.amount = params.amount;
+        }
+        return this.#request('POST', `/charges/${encodeId(chargeId)}/refund`, body);
+      },
+      retrieve: async (chargeId) => this.#request('GET', `/charges/${encodeId(chargeId)}`),
+    };
+
+    this.webhooks = { verify: verifyWebhook };
+  }
+
+  /** Modo A: Aid valida el permiso y reserva el monto. `POST /verify`. */
+  async verify(params: ChargeParams): Promise<Charge> {
+    return this.#charge('/verify', params);
+  }
+
+  async #charge(path: '/charges' | '/verify', p: ChargeParams): Promise<Charge> {
+    if (!p.token) throw new AidError('validation_error', 'Falta el token del agente', 400);
+    if (!p.orderId) throw new AidError('validation_error', 'Falta orderId', 400);
+    assertAmount(p.amount);
+    const currency = p.currency ?? 'CLP';
+    if (currency !== 'CLP') throw new AidError('validation_error', 'Solo se acepta CLP', 400);
+    const body = {
+      token: p.token,
+      amount: p.amount,
+      currency,
+      order_id: p.orderId,
+      description: p.description,
+      cart: p.cart.map((i) => ({ name: i.name, quantity: i.quantity, unit_amount: i.unitAmount })),
+    };
+    return this.#request('POST', path, body, p.orderId);
+  }
+
+  async #request(method: 'GET' | 'POST', path: string, body?: unknown, idempotencyKey?: string): Promise<Charge> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.#secretKey}`, Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+
+    let res: Response;
+    let text: string;
+    try {
+      res = await this.#fetch(this.#baseUrl + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(this.#timeoutMs),
+      });
+      text = await res.text();
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
+      throw new AidError(
+        'provider_unavailable',
+        timedOut ? `Aid no respondió en ${this.#timeoutMs} ms` : 'No se pudo conectar con Aid',
+        503,
+      );
+    }
+
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      json = undefined;
+    }
+
+    if (!res.ok) {
+      const err = (json as { error?: { code?: unknown; message?: unknown; provider_code?: unknown } } | undefined)?.error;
+      if (err && typeof err.code === 'string') {
+        throw new AidError(
+          err.code as ErrorCode,
+          typeof err.message === 'string' ? err.message : err.code,
+          res.status,
+          err.provider_code == null ? null : String(err.provider_code),
+        );
+      }
+      throw new AidError('provider_unavailable', `Aid respondió ${res.status} sin un error válido`, res.status >= 500 ? res.status : 503);
+    }
+
+    if (!looksLikeCharge(json)) {
+      throw new AidError('provider_unavailable', 'Aid respondió algo que no es un Charge', 503);
+    }
+    return toCharge(json);
+  }
+}
+
+function assertAmount(amount: number) {
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new AidError('validation_error', 'amount tiene que ser un entero positivo en CLP', 400);
+  }
+}
+
+function encodeId(id: string) {
+  if (!id) throw new AidError('validation_error', 'Falta el id del charge', 400);
+  return encodeURIComponent(id);
+}
