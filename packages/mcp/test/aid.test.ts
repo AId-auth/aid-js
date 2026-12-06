@@ -145,3 +145,13 @@ test('las llamadas a Aid no siguen redirecciones: el token de Claude no sale de 
   assert.equal(calls[0].headers.authorization, 'Bearer tok_de_claude');
   assert.equal(calls[0].redirect, 'error');
 });
+
+test('si la API rechaza el token de Claude (401), el modelo lee que la persona desconectó al agente y qué hacer', async () => {
+  const disconnected = 'La persona desconectó a este agente en Aid (o la conexión venció). Pídele que vuelva a conectar Aid en Claude.';
+  // Los dos 401 de currentAgent en aid-core.
+  for (const error of [{ code: 'unauthorized', message: 'La persona desconectó este agente' }, { code: 'token_expired', message: 'El token del agente venció' }]) {
+    fakeApi({ 'GET /agent/grant-requests/greq_1': [401, { error }], 'POST /agent/grants/gr_1/tokens': [401, { error }] });
+    await assert.rejects(getPermissionStatus('greq_1'), { code: 'unauthorized', message: disconnected }, error.code);
+    assert.deepEqual(await pay(), { ok: false, error_code: 'unauthorized', message: disconnected }, error.code);
+  }
+});

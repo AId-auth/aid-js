@@ -24,6 +24,9 @@ async function callAidApi(accessToken: string | undefined, method: 'GET' | 'POST
     signal: AbortSignal.timeout(AID_TIMEOUT_MS),
   });
   const data = await readJson(res).catch(() => null);
+  // Un 401 de /agent/* siempre es el token de Claude (currentAgent en aid-core). Su token_expired se llama igual que el del
+  // token de compra: el modelo tiene que saber qué hacer, no qué token era.
+  if (res.status === 401) throw new AidApiError('unauthorized', 'La persona desconectó a este agente en Aid (o la conexión venció). Pídele que vuelva a conectar Aid en Claude.');
   // Sin JSON es Aid caído o un proxy delante. provider_unavailable quiere decir otra cosa en el contrato (Transbank no respondió).
   if (!res.ok || data === null) throw new AidApiError(data?.error?.code ?? 'aid_unavailable', data?.error?.message ?? `Aid respondió ${res.status}`);
   return data;

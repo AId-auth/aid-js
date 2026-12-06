@@ -33,6 +33,8 @@ Aid es el servidor de autorización (kb/specs/contrato.md, "Conexión del MCP co
 2. Lee esa metadata (RFC 9728), ve que el servidor de autorización es `AID_ISSUER` y hace el flujo OAuth con la API: la persona entra con su passkey en la app y aprueba en `/conectar`.
 3. Cada llamada a `/mcp` trae `Authorization: Bearer <token>`. El MCP lo verifica igual que la API (ES256 con el JWKS de Aid, `typ` `at+jwt`, `iss`, `aud` = `MCP_RESOURCE_URL`, `exp`, `sub`, `jti`, `agent_id` y `client_id`; además el scope `aid:agent`, si falta responde `403 insufficient_scope`) y manda **el mismo token** a `/agent/*`, donde la API saca quién es el agente. Token malo o vencido: `401` con `error="invalid_token"` y Claude lo renueva solo. Si no se pueden leer las claves de Aid: `503`.
 
+`browse_store` no consulta la API, así que un agente desconectado puede seguir viendo productos hasta que venza su token (15 min), aunque no puede pedir permisos ni comprar.
+
 Para agregarlo:
 - claude.ai o Claude Desktop: Configuración → Conectores → Agregar conector personalizado → la URL de `MCP_RESOURCE_URL`.
 - Claude Code: `claude mcp add --transport http aid <MCP_RESOURCE_URL>` y después `/mcp` → Authenticate.
@@ -52,5 +54,5 @@ Además de los códigos de error del contrato, `pay_at_store` y las otras tools 
 | `aid_unavailable` | La API de Aid no respondió JSON o no entregó un token válido. No se cobró nada | Sí |
 
 ## Pendiente
-- Si la API responde 401 a mitad de una tool (la persona desconectó el agente), el MCP lo devuelve como error de la tool y no como 401 HTTP, así que Claude no ofrece reconectar solo. El contrato pide el 401: el transporte ya mandó el 200 cuando la tool llama a la API.
+- Si la API responde 401 a mitad de una tool (la persona desconectó el agente o venció su token), el MCP lo devuelve como error de la tool (`unauthorized`, con un mensaje que le dice al modelo que pida reconectar Aid) y no como 401 HTTP, así que Claude no ofrece reconectar solo. El contrato pide el 401: el transporte ya mandó el 200 cuando la tool llama a la API.
 - Descubrir tiendas con Aid por `/.well-known/agent-actions.json` cuando el SDK lo publique.
