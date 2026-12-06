@@ -16,7 +16,7 @@ const r = await aid.verify({ token, amount: 34990, orderId, description, cart })
 await aid.charges.reportResult(r.id, { status: ok ? 'captured' : 'failed' });
 
 // Devoluciones y consulta
-await aid.charges.refund(charge.id, { amount: 10000 }); // sin monto = total
+await aid.charges.refund(charge.id, { amount: 10000, idempotencyKey: `refund:${orderId}:1` }); // sin monto = total
 await aid.charges.retrieve(charge.id);
 
 // Webhooks: pasar el body crudo
@@ -29,6 +29,8 @@ Todo error es un `AidError` con `code` de la tabla de `specs/contrato.md` (`gran
 **Fail-closed.** Si Aid no responde a tiempo (`timeoutMs`, 3 s por defecto; con `charges.create` usa 55 s porque Aid puede esperar hasta 45 s al banco), hay error de red o la respuesta no se entiende, se lanza `provider_unavailable` (503). No despaches. Tu backend puede reintentar con el mismo `orderId` y los mismos datos (token incluido): va como `Idempotency-Key` y Aid no cobra dos veces.
 
 **Límites de Aid.** Con `rate_limited` (429), Aid no procesó nada (no cobró ni gastó el token): reintenta con el mismo `orderId` después de `err.retryAfterSeconds` segundos (viene de `Retry-After` o `RateLimit`; `null` si Aid no lo dice). Con `payload_too_large` (413) el body supera el límite de Aid, normalmente por un carrito enorme: reintentar igual no sirve.
+
+**Devoluciones.** Pasa siempre un `idempotencyKey` (una por devolución que quieras hacer) y reintenta con la misma: Aid nunca devuelve dos veces. Si responde `provider_unavailable` con la devolución en revisión, el banco no confirmó: no la pidas con otra clave, porque podría devolverse dos veces. Si responde `payment_failed`, el banco la rechazó y puedes pedirla de nuevo.
 
 ## Desarrollo
 ```sh

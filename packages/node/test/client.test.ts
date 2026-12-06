@@ -83,6 +83,49 @@ test('reportResult, refund y retrieve usan las rutas del contrato', async () => 
   ]);
 });
 
+test('refund manda idempotencyKey como Idempotency-Key (no en el body) y la valida', async () => {
+  const f = fakeFetch(() => json(wireCharge({ status: 'partially_refunded', refunded_amount: 1000 })));
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+  const c = await aid.charges.refund('ch_1', { amount: 1000, idempotencyKey: 'refund:ord_1:1' });
+  assert.equal(c.refundedAmount, 1000);
+  const headers = f.calls[0].init.headers as Record<string, string>;
+  assert.equal(headers['Idempotency-Key'], 'refund:ord_1:1');
+  assert.equal(f.calls[0].init.body, '{"amount":1000}');
+
+  await aid.charges.refund('ch_1');
+  assert.equal((f.calls[1].init.headers as Record<string, string>)['Idempotency-Key'], undefined, 'sin clave no se manda');
+
+  for (const idempotencyKey of ['', 'x'.repeat(256)]) {
+    await assert.rejects(aid.charges.refund('ch_1', { idempotencyKey }), { code: 'validation_error' });
+  }
+  assert.equal(f.calls.length, 2, 'una clave inválida no llama a Aid');
+});
+
+test('timeouts: create y refund esperan 55 s por defecto (Aid espera al banco); el resto 3 s; timeoutMs vale para todo', async () => {
+  const seen: { path: string; ms: number }[] = [];
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms: number) => ((seen.push({ path: '', ms }), realTimeout.call(AbortSignal, ms)));
+  try {
+    const f = fakeFetch((call) => ((seen[seen.length - 1].path = new URL(call.url).pathname), json(wireCharge())));
+    const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+    await aid.charges.create(params);
+    await aid.charges.refund('ch_1');
+    await aid.verify(params);
+    await aid.charges.retrieve('ch_1');
+    assert.deepEqual(seen.map((s) => [s.path, s.ms]), [
+      ['/charges', 55_000], ['/charges/ch_1/refund', 55_000], ['/verify', 3000], ['/charges/ch_1', 3000],
+    ]);
+
+    seen.length = 0;
+    const custom = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn, timeoutMs: 10_000 });
+    await custom.charges.create(params);
+    await custom.verify(params);
+    assert.deepEqual(seen.map((s) => s.ms), [10_000, 10_000]);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
 test('error de Aid se lanza como AidError con code, status y provider_code', async () => {
   const f = fakeFetch(() => json({ error: { code: 'grant_exceeded', message: 'El cargo supera el saldo del permiso' } }, 402));
   const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });

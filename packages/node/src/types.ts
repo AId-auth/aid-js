@@ -72,4 +72,10 @@ export interface ReportResultParams {
 export interface RefundParams {
   /** Sin monto = devolución total. */
   amount?: number;
+  /**
+   * Va como `Idempotency-Key`. Con la misma clave, un reintento nunca devuelve dos veces: Aid responde la misma
+   * devolución (el cobro si se hizo, `payment_failed` si falló, `provider_unavailable` si sigue en revisión).
+   * Usa una por devolución que quieras hacer (por ejemplo `refund:<orderId>:1`). Máximo 255 caracteres.
+   */
+  idempotencyKey?: string;
 }

@@ -8,13 +8,18 @@ export interface AidOptions {
   secretKey?: string;
   /** URL de la API de Aid (o de la API mock). Por defecto `process.env.AID_API_URL`. */
   baseUrl?: string;
-  /** Si Aid no responde en este tiempo, se rechaza (fail-closed). H12: 3 s. */
+  /**
+   * Si Aid no responde en este tiempo, se rechaza (fail-closed). Sin definir: 3 s (H12), salvo `charges.create` y
+   * `charges.refund`, que usan 55 s porque Aid puede esperar hasta ~50 s al banco. Si lo defines, vale para todo.
+   */
   timeoutMs?: number;
   /** Para tests. */
   fetch?: typeof fetch;
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
+/** `charges.create` y `charges.refund` sin `timeoutMs`: Aid espera hasta 45 s a Transbank, más su guarda de 5 s. */
+export const PROVIDER_TIMEOUT_MS = 55_000;
 
 export class Aid {
   readonly charges: {
@@ -36,6 +41,8 @@ export class Aid {
   readonly #secretKey: string;
   readonly #baseUrl: string;
   readonly #timeoutMs: number;
+  /** El que esperan create y refund: el de la tienda si lo definió, si no PROVIDER_TIMEOUT_MS. */
+  readonly #providerTimeoutMs: number;
   readonly #fetch: typeof fetch;
 
   constructor(options: AidOptions = {}) {
@@ -46,10 +53,11 @@ export class Aid {
     this.#secretKey = secretKey;
     this.#baseUrl = baseUrl.replace(/\/+$/, '');
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#providerTimeoutMs = options.timeoutMs ?? PROVIDER_TIMEOUT_MS;
     this.#fetch = options.fetch ?? globalThis.fetch;
 
     this.charges = {
-      create: (params) => this.#charge('/charges', params),
+      create: (params) => this.#charge('/charges', params, this.#providerTimeoutMs),
       reportResult: async (chargeId, params) => {
         if (params.status !== 'captured' && params.status !== 'failed') {
           throw new AidError('validation_error', "status tiene que ser 'captured' o 'failed'", 400);
@@ -64,7 +72,11 @@ export class Aid {
           assertAmount(params.amount);
           body.amount = params.amount;
         }
-        return this.#request('POST', `/charges/${encodeId(chargeId)}/refund`, body);
+        const key = params.idempotencyKey;
+        if (key !== undefined && (typeof key !== 'string' || key.length === 0 || key.length > 255)) {
+          throw new AidError('validation_error', 'idempotencyKey tiene que tener entre 1 y 255 caracteres', 400);
+        }
+        return this.#request('POST', `/charges/${encodeId(chargeId)}/refund`, body, key, this.#providerTimeoutMs);
       },
       retrieve: async (chargeId) => this.#request('GET', `/charges/${encodeId(chargeId)}`),
     };
@@ -77,7 +89,7 @@ export class Aid {
     return this.#charge('/verify', params);
   }
 
-  async #charge(path: '/charges' | '/verify', p: ChargeParams): Promise<Charge> {
+  async #charge(path: '/charges' | '/verify', p: ChargeParams, timeoutMs = this.#timeoutMs): Promise<Charge> {
     if (!p.token) throw new AidError('validation_error', 'Falta el token del agente', 400);
     if (!p.orderId) throw new AidError('validation_error', 'Falta orderId', 400);
     assertAmount(p.amount);
@@ -91,10 +103,10 @@ export class Aid {
       description: p.description,
       cart: p.cart.map((i) => ({ name: i.name, quantity: i.quantity, unit_amount: i.unitAmount })),
     };
-    return this.#request('POST', path, body, p.orderId);
+    return this.#request('POST', path, body, p.orderId, timeoutMs);
   }
 
-  async #request(method: 'GET' | 'POST', path: string, body?: unknown, idempotencyKey?: string): Promise<Charge> {
+  async #request(method: 'GET' | 'POST', path: string, body?: unknown, idempotencyKey?: string, timeoutMs = this.#timeoutMs): Promise<Charge> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.#secretKey}`, Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
@@ -106,14 +118,14 @@ export class Aid {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       text = await res.text();
     } catch (e) {
       const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
       throw new AidError(
         'provider_unavailable',
-        timedOut ? `Aid no respondió en ${this.#timeoutMs} ms` : 'No se pudo conectar con Aid',
+        timedOut ? `Aid no respondió en ${timeoutMs} ms` : 'No se pudo conectar con Aid',
         503,
       );
     }
