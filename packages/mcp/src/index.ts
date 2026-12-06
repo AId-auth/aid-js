@@ -71,7 +71,8 @@ function buildServer() {
     title: 'Comprar con el permiso',
     description:
       'Compra en una tienda que trabaja con Aid usando un permiso ya aprobado. Los product_id salen de browse_store cuando source es "aid". ' +
-      'Si ok es false, cuéntale a la persona el motivo en palabras simples. Si error_code es "unknown", no reintentes.',
+      'Si ok es false, cuéntale a la persona el motivo en palabras simples. Si error_code es "unknown" o "provider_unavailable", no reintentes: ' +
+      'puede que la tienda haya cobrado; mira cuánto queda con get_permission_status (remaining) antes de decidir. "store_unreachable" sí se puede reintentar.',
     inputSchema: {
       grant_id: z.string().describe('El grant_id que devolvió get_permission_status cuando la persona aprobó'),
       store_url: z.string().url().describe('La tienda, por ejemplo https://tienda-demo.vercel.app'),

@@ -1,5 +1,5 @@
 // Llamadas del MCP a la API de Aid (endpoints /agent/* de kb/specs/contrato.md).
-import { assertPublicUrl, USER_AGENT } from './catalog.ts';
+import { assertPublicUrl, readJson, USER_AGENT } from './catalog.ts';
 
 const AID_API_URL = process.env.AID_API_URL ?? 'http://localhost:3000';
 
@@ -45,6 +45,28 @@ export async function getPermissionStatus(requestId: string) {
 
 type PayResult = { ok: true; order_id: string; amount: number; message: string } | { ok: false; error_code: string; message: string };
 
+const CHECKOUT_TIMEOUT_MS = 60_000;
+
+// Errores de fetch (undici, en err.cause) que pasan antes de que la tienda reciba el pedido: reintentar no cobra dos veces.
+const NOT_SENT_CODES = /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_)/;
+
+function notSent(err: unknown, hostname: string): PayResult | null {
+  const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+  if (cause?.message === 'unexpected redirect') {
+    return { ok: false, error_code: 'store_unreachable', message: `${hostname} redirige a otra dirección y no sigo redirecciones con el token. No se cobró nada: reintenta con la dirección final de la tienda (por ejemplo con https://www.).` };
+  }
+  if (cause?.code && NOT_SENT_CODES.test(cause.code)) {
+    return { ok: false, error_code: 'store_unreachable', message: `No pude conectarme de forma segura con ${hostname} (${cause.code}). No se cobró nada: puedes reintentar.` };
+  }
+  return null;
+}
+
+const unknownOutcome = (detail: string): PayResult => ({
+  ok: false,
+  error_code: 'unknown',
+  message: `${detail} No sé si la tienda cobró: no reintentes. Revisa cuánto queda con get_permission_status (remaining) y cuéntale a la persona.`,
+});
+
 /** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
 export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }): Promise<PayResult> {
   await assertPublicUrl(input.store_url);
@@ -56,6 +78,9 @@ export async function payAtStore(input: { grant_id: string; store_url: string; i
     if (err instanceof AidApiError) return { ok: false, error_code: err.code, message: err.message };
     throw err;
   }
+  if (typeof token !== 'string' || token.length < 16) return { ok: false, error_code: 'aid_unavailable', message: 'Aid no entregó un token válido. No se cobró nada.' };
+  // Lo que escribe la tienda llega al modelo: se recorta, se rotula y nunca lleva el token (H16).
+  const fromStore = (text: unknown, max: number) => String(text ?? '').replaceAll(token, '[token]').slice(0, max);
 
   let res: Response;
   try {
@@ -66,13 +91,24 @@ export async function payAtStore(input: { grant_id: string; store_url: string; i
       // Sin redirecciones: el token no puede terminar en otra dirección.
       redirect: 'error',
       // La tienda espera a que Aid cobre, y Aid puede esperar hasta 45 s a Transbank (H8).
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(CHECKOUT_TIMEOUT_MS),
     });
-  } catch {
-    // La tienda pudo haber cobrado igual: reintentar podría cobrar dos veces.
-    return { ok: false, error_code: 'unknown', message: 'La tienda no respondió a tiempo. No sé si cobró: no reintentes, cuéntale a la persona y que revise sus compras en Aid.' };
+  } catch (err) {
+    return notSent(err, hostname) ?? unknownOutcome('La tienda no respondió a tiempo.');
   }
-  const data = await res.json().catch(() => null);
-  if (data?.ok === true) return { ok: true, order_id: data.order_id, amount: data.amount, message: `Compra lista: pedido ${data.order_id} por $${data.amount}.` };
-  return { ok: false, error_code: data?.error?.code ?? 'store_error', message: data?.error?.message ?? `La tienda respondió ${res.status}.` };
+  let data: any;
+  try {
+    data = await readJson(res);
+  } catch {
+    return unknownOutcome(`La tienda respondió ${res.status} con algo que no entiendo.`);
+  }
+  if (res.ok && data?.ok === true && /^[\w-]{1,100}$/.test(data.order_id) && Number.isInteger(data.amount)) {
+    return { ok: true, order_id: data.order_id, amount: data.amount, message: `Compra lista: pedido ${data.order_id} por $${data.amount}.` };
+  }
+  const code = typeof data?.error?.code === 'string' ? fromStore(data.error.code, 50) : null;
+  // Solo un 4xx con el formato del contrato es un rechazo seguro. provider_unavailable es "Transbank no respondió y el cargo quedó reservado" (H8).
+  if (res.status >= 400 && res.status < 500 && data?.ok === false && code && code !== 'provider_unavailable') {
+    return { ok: false, error_code: code, message: `Texto de la tienda: "${fromStore(data.error.message, 300)}"` };
+  }
+  return unknownOutcome(`La tienda respondió ${res.status}${code ? ` (${code})` : ''}.`);
 }
