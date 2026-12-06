@@ -6,9 +6,9 @@ test('browse_store corta si el cliente ya se fue o se cumplió el plazo, sin abr
   await assert.rejects(browseStore('https://1.1.1.1', undefined, AbortSignal.abort()), /tardó/);
 });
 
-test('readText corta las respuestas de más de 2 MB', async () => {
-  assert.equal(await readText(new Response('hola')), 'hola');
-  await assert.rejects(readText(new Response('x'.repeat(2 * 1024 * 1024 + 1))), /2 MB/);
+test('readText corta las respuestas de más de 8 MB, pero deja pasar el buscador de VTEX', async () => {
+  assert.equal((await readText(new Response('x'.repeat(3 * 1024 * 1024)))).length, 3 * 1024 * 1024);
+  await assert.rejects(readText(new Response('x'.repeat(8 * 1024 * 1024 + 1))), /8 MB/);
 });
 
 test('tienda con Aid: trae el id y filtra la búsqueda sin importar tildes', () => {

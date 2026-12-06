@@ -7,7 +7,8 @@ export const USER_AGENT = 'AidBot/0.1';
 const TIMEOUT_MS = 8000;
 const LIMIT = 10;
 const PAGE_TEXT_LIMIT = 4000;
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// El buscador de VTEX devuelve unos 2,5 MB por 10 productos (Nike, 2026-12-05).
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const BROWSE_DEADLINE_MS = 45_000;
 const ACTION_TIMEOUT_MS = 5000;
 // Cada Chromium pesa cientos de MB: más de 2 a la vez puede botar el contenedor y con él las otras tools.
@@ -67,7 +68,7 @@ async function get(url: string, deadline?: AbortSignal, hops = 5): Promise<Respo
   return res;
 }
 
-/** Lee el cuerpo hasta 2 MB: quien se haga pasar por tienda podría mandar gigas y botar el proceso. */
+/** Lee el cuerpo hasta MAX_BODY_BYTES: quien se haga pasar por tienda podría mandar gigas y botar el proceso. */
 export async function readText(res: Response): Promise<string> {
   if (!res.body) return '';
   const reader = res.body.getReader();
@@ -77,7 +78,7 @@ export async function readText(res: Response): Promise<string> {
     size += r.value.byteLength;
     if (size > MAX_BODY_BYTES) {
       await reader.cancel().catch(() => {});
-      throw new Error('la respuesta pesa más de 2 MB');
+      throw new Error(`la respuesta pesa más de ${MAX_BODY_BYTES / 1024 / 1024} MB`);
     }
     chunks.push(r.value);
   }
