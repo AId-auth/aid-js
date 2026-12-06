@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { AidApiError, getPermissionStatus, payAtStore, requestPermission } from './aid.ts';
+import { authenticate, devNoAuth, METADATA_PATHS, protectedResourceMetadata } from './auth.ts';
 import { browseStore } from './catalog.ts';
 
 const aidError = (err: unknown) => ({
@@ -10,7 +11,8 @@ const aidError = (err: unknown) => ({
   content: [{ type: 'text' as const, text: err instanceof AidApiError ? `${err.code}: ${err.message}` : `No pude hablar con Aid: ${(err as Error).message}` }],
 });
 
-function buildServer() {
+// accessToken: el de Claude, que va a la API en cada llamada. Nunca se loguea ni vuelve al modelo.
+function buildServer(accessToken: string | undefined) {
   const server = new McpServer({ name: 'aid', version: '0.1.0' }, {
     // El permiso va antes de buscar: el monto sale de lo que dijo la persona, no de lo que el agente leyó en una tienda
     // (kb/decisiones/permiso-antes-de-buscar.md).
@@ -62,7 +64,7 @@ function buildServer() {
     annotations: { readOnlyHint: false, openWorldHint: true },
   }, async (input) => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await requestPermission(input)) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(await requestPermission(input, accessToken)) }] };
     } catch (err) {
       return aidError(err);
     }
@@ -75,7 +77,7 @@ function buildServer() {
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ request_id }) => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await getPermissionStatus(request_id)) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(await getPermissionStatus(request_id, accessToken)) }] };
     } catch (err) {
       return aidError(err);
     }
@@ -98,7 +100,7 @@ function buildServer() {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, async (input) => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await payAtStore(input)) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(await payAtStore(input, accessToken)) }] };
     } catch (err) {
       return aidError(err);
     }
@@ -107,18 +109,39 @@ function buildServer() {
   return server;
 }
 
-// TODO: OAuth (kb/specs/contrato.md, "Conexión del MCP con OAuth"). Hoy cualquiera puede llamar al MCP.
+// Clientes web como MCP Inspector llaman desde otro origen: el navegador primero pregunta (OPTIONS) y después solo deja
+// leer los headers expuestos. El token va en un header y no en una cookie, así que abrir CORS no presta la sesión de nadie.
+const CORS = new Headers({
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, DELETE',
+  'access-control-allow-headers': 'Authorization, Content-Type, mcp-session-id, mcp-protocol-version',
+  'access-control-expose-headers': 'WWW-Authenticate',
+});
+
 // Sin estado: un servidor y un transporte nuevos por request, como recomienda el SDK para HTTP sin sesión.
-const httpServer = createServer(async (req, res) => {
-  if (req.url !== '/mcp') return res.writeHead(404).end();
-  const server = buildServer();
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => {
-    transport.close().catch(() => {});
-    server.close().catch(() => {});
-  });
+export const httpServer = createServer(async (req, res) => {
+  const path = req.url!.split('?', 1)[0];
+  if (METADATA_PATHS.includes(path)) {
+    return res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }).end(JSON.stringify(protectedResourceMetadata));
+  }
+  if (path !== '/mcp') return res.writeHead(404).end();
+  res.setHeaders(CORS);
+  // El navegador no manda el token en el preflight: pedirlo acá cortaría a los clientes web antes de empezar.
+  if (req.method === 'OPTIONS') return res.writeHead(204).end();
   // Un error sin capturar acá bota el proceso entero, y con él a todos los que están usando el MCP.
   try {
+    let accessToken: string | undefined;
+    if (!devNoAuth()) {
+      const auth = await authenticate(req.headers.authorization);
+      if (!('accessToken' in auth)) return res.writeHead(auth.status, auth.headers).end();
+      accessToken = auth.accessToken;
+    }
+    const server = buildServer(accessToken);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on('close', () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
     await server.connect(transport);
     await transport.handleRequest(req, res);
   } catch (err) {

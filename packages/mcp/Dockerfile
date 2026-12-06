@@ -8,4 +8,6 @@ RUN npm install -g pnpm@12.26.0
 COPY . .
 RUN pnpm install --frozen-lockfile --prod --filter @aid-auth/mcp
 WORKDIR /app/packages/mcp
+# Con esto el MCP se niega a partir si alguien deja AID_DEV_NO_AUTH=1 en Railway.
+ENV NODE_ENV=production
 CMD ["node", "src/index.ts"]

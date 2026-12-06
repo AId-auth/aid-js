@@ -5,10 +5,10 @@ import { AidApiError, getPermissionStatus, payAtStore, requestPermission } from 
 // Reemplaza fetch por respuestas fijas (de Aid o de la tienda) y guarda lo que el MCP mandó.
 // Un Error en vez de [status, body] simula que fetch falla; un body string va tal cual (por ejemplo HTML de un proxy).
 function fakeApi(responses: Record<string, [number, unknown] | Error>) {
-  const calls: { method: string; path: string; body: unknown; headers: Record<string, string> }[] = [];
+  const calls: { method: string; path: string; body: unknown; headers: Record<string, string>; redirect?: RequestRedirect }[] = [];
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
-    calls.push({ method: init.method!, path, body: init.body ? JSON.parse(init.body as string) : undefined, headers: (init.headers ?? {}) as Record<string, string> });
+    calls.push({ method: init.method!, path, body: init.body ? JSON.parse(init.body as string) : undefined, headers: (init.headers ?? {}) as Record<string, string>, redirect: init.redirect });
     const response = responses[`${init.method} ${path}`] ?? [404, { error: { code: 'not_found', message: 'No existe' } }];
     if (response instanceof Error) throw response;
     return new Response(typeof response[1] === 'string' ? response[1] : JSON.stringify(response[1]), { status: response[0] });
@@ -137,4 +137,21 @@ test('request_permission rechaza una tienda sin dominio, que dejaría el permiso
     (err: AidApiError) => err.code === 'validation_error',
   );
   assert.equal(calls.length, 0);
+});
+
+test('las llamadas a Aid no siguen redirecciones: el token de Claude no sale de la API', async () => {
+  const calls = fakeApi({ 'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'pending', grant_id: null }] });
+  await getPermissionStatus('greq_1', 'tok_de_claude');
+  assert.equal(calls[0].headers.authorization, 'Bearer tok_de_claude');
+  assert.equal(calls[0].redirect, 'error');
+});
+
+test('si la API rechaza el token de Claude (401), el modelo lee que la persona desconectó al agente y qué hacer', async () => {
+  const disconnected = 'La persona desconectó a este agente en Aid (o la conexión venció). Pídele que vuelva a conectar Aid en Claude.';
+  // Los dos 401 de currentAgent en aid-core.
+  for (const error of [{ code: 'unauthorized', message: 'La persona desconectó este agente' }, { code: 'token_expired', message: 'El token del agente venció' }]) {
+    fakeApi({ 'GET /agent/grant-requests/greq_1': [401, { error }], 'POST /agent/grants/gr_1/tokens': [401, { error }] });
+    await assert.rejects(getPermissionStatus('greq_1'), { code: 'unauthorized', message: disconnected }, error.code);
+    assert.deepEqual(await pay(), { ok: false, error_code: 'unauthorized', message: disconnected }, error.code);
+  }
 });

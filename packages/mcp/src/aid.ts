@@ -1,7 +1,7 @@
 // Llamadas del MCP a la API de Aid (endpoints /agent/* de kb/specs/contrato.md).
 import { assertPublicUrl, readJson, USER_AGENT } from './catalog.ts';
 
-const AID_API_URL = (process.env.AID_API_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+export const AID_API_URL = (process.env.AID_API_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
 const AID_TIMEOUT_MS = 10_000;
 
 export class AidApiError extends Error {
@@ -12,15 +12,21 @@ export class AidApiError extends Error {
   }
 }
 
-async function callAidApi(method: 'GET' | 'POST', path: string, body?: unknown): Promise<any> {
-  // TODO: identidad del agente. La API real la va a pedir cuando esté el OAuth (kb/specs/contrato.md, "Conexión del MCP con OAuth"); el mock no la revisa.
+// accessToken: el mismo que Claude le dio al MCP. La API saca de ahí quién es el agente (kb/specs/contrato.md, "Conexión del MCP con OAuth").
+// Sin token (AID_DEV_NO_AUTH) la API mock no revisa, y la real con AUTH_STUB usa agt_demo.
+async function callAidApi(accessToken: string | undefined, method: 'GET' | 'POST', path: string, body?: unknown): Promise<any> {
   const res = await fetch(`${AID_API_URL}${path}`, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    // Sin redirecciones, como el checkout: el token de Claude no puede terminar en otra dirección.
+    redirect: 'error',
     signal: AbortSignal.timeout(AID_TIMEOUT_MS),
   });
   const data = await readJson(res).catch(() => null);
+  // Un 401 de /agent/* siempre es el token de Claude (currentAgent en aid-core). Su token_expired se llama igual que el del
+  // token de compra: el modelo tiene que saber qué hacer, no qué token era.
+  if (res.status === 401) throw new AidApiError('unauthorized', 'La persona desconectó a este agente en Aid (o la conexión venció). Pídele que vuelva a conectar Aid en Claude.');
   // Sin JSON es Aid caído o un proxy delante. provider_unavailable quiere decir otra cosa en el contrato (Transbank no respondió).
   if (!res.ok || data === null) throw new AidApiError(data?.error?.code ?? 'aid_unavailable', data?.error?.message ?? `Aid respondió ${res.status}`);
   return data;
@@ -35,8 +41,8 @@ function merchantDomain(storeUrl: string) {
   return hostname;
 }
 
-export async function requestPermission(input: { description: string; max_amount: number; duration_minutes: number; store_url?: string }) {
-  const request = await callAidApi('POST', '/agent/grant-requests', {
+export async function requestPermission(input: { description: string; max_amount: number; duration_minutes: number; store_url?: string }, accessToken?: string) {
+  const request = await callAidApi(accessToken, 'POST', '/agent/grant-requests', {
     description: input.description,
     max_amount: input.max_amount,
     duration_seconds: input.duration_minutes * 60,
@@ -46,11 +52,11 @@ export async function requestPermission(input: { description: string; max_amount
   return { request_id: request.id, status: request.status, message: 'Le pedí permiso a la persona en su teléfono.' };
 }
 
-export async function getPermissionStatus(requestId: string) {
-  const request = await callAidApi('GET', `/agent/grant-requests/${encodeURIComponent(requestId)}`);
+export async function getPermissionStatus(requestId: string, accessToken?: string) {
+  const request = await callAidApi(accessToken, 'GET', `/agent/grant-requests/${encodeURIComponent(requestId)}`);
   if (!request.grant_id) return { status: request.status };
   // La persona pudo bajar el monto al aprobar: el saldo real sale del grant, no de lo que pidió el agente.
-  const grant = await callAidApi('GET', `/agent/grants/${encodeURIComponent(request.grant_id)}`);
+  const grant = await callAidApi(accessToken, 'GET', `/agent/grants/${encodeURIComponent(request.grant_id)}`);
   return { status: request.status, grant_id: grant.id, remaining: grant.remaining };
 }
 
@@ -79,7 +85,7 @@ const unknownOutcome = (detail: string): PayResult => ({
 });
 
 /** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
-export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }): Promise<PayResult> {
+export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }, accessToken?: string): Promise<PayResult> {
   const { protocol, origin, hostname } = new URL(input.store_url);
   const devLoopback = process.env.AID_DEV_ALLOW_LOCALHOST === '1' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
   if (protocol !== 'https:' && !devLoopback) {
@@ -95,7 +101,7 @@ export async function payAtStore(input: { grant_id: string; store_url: string; i
   let token: string;
   let merchant: { domain?: string } | undefined;
   try {
-    ({ token, merchant } = await callAidApi('POST', `/agent/grants/${encodeURIComponent(input.grant_id)}/tokens`, { merchant_domain: hostname }));
+    ({ token, merchant } = await callAidApi(accessToken, 'POST', `/agent/grants/${encodeURIComponent(input.grant_id)}/tokens`, { merchant_domain: hostname }));
   } catch (err) {
     if (err instanceof AidApiError) return { ok: false, error_code: err.code, message: err.message };
     throw err;
