@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertPublicUrl, browseStore, detectPlatform, fetchRobots, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
 
+test('browse_store corta si el cliente ya se fue o se cumplió el plazo, sin abrir el navegador', async () => {
+  await assert.rejects(browseStore('https://1.1.1.1', undefined, AbortSignal.abort()), /tardó/);
+});
+
 test('readText corta las respuestas de más de 2 MB', async () => {
   assert.equal(await readText(new Response('hola')), 'hola');
   await assert.rejects(readText(new Response('x'.repeat(2 * 1024 * 1024 + 1))), /2 MB/);

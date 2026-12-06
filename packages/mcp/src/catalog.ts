@@ -8,6 +8,11 @@ const TIMEOUT_MS = 8000;
 const LIMIT = 10;
 const PAGE_TEXT_LIMIT = 4000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const BROWSE_DEADLINE_MS = 45_000;
+const ACTION_TIMEOUT_MS = 5000;
+// Cada Chromium pesa cientos de MB: más de 2 a la vez puede botar el contenedor y con él las otras tools.
+const MAX_BROWSERS = 2;
+let openBrowsers = 0;
 
 // shortcut: asume tiendas chilenas en CLP, revisar la moneda cuando haya tiendas de otros países.
 export interface Product {
@@ -53,11 +58,12 @@ export async function assertPublicUrl(raw: string): Promise<void> {
 }
 
 // Las redirecciones se siguen a mano para revisar cada salto: una tienda pública podría redirigir a localhost.
-async function get(url: string, hops = 5): Promise<Response> {
+async function get(url: string, deadline?: AbortSignal, hops = 5): Promise<Response> {
   await assertPublicUrl(url);
-  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT }, redirect: 'manual', signal: deadline ? AbortSignal.any([timeout, deadline]) : timeout });
   const next = res.headers.get('location');
-  if (res.status >= 300 && res.status < 400 && next && hops > 0) return get(new URL(next, url).href, hops - 1);
+  if (res.status >= 300 && res.status < 400 && next && hops > 0) return get(new URL(next, url).href, deadline, hops - 1);
   return res;
 }
 
@@ -81,8 +87,8 @@ export async function readText(res: Response): Promise<string> {
 export const readJson = async (res: Response): Promise<any> => JSON.parse(await readText(res));
 
 /** Lanza si la respuesta no es JSON, por ejemplo una página de antibot. */
-async function getJson(url: string): Promise<any> {
-  const res = await get(url);
+async function getJson(url: string, deadline?: AbortSignal): Promise<any> {
+  const res = await get(url, deadline);
   if (!res.ok) throw new Error(`${url} respondió ${res.status}`);
   return readJson(res);
 }
@@ -183,12 +189,12 @@ export function parseAidCatalog(data: unknown, origin: string, query?: string): 
   return matches.length ? matches : products;
 }
 
-async function readPlatform(platform: Platform, origin: string, query?: string): Promise<Product[]> {
+async function readPlatform(platform: Platform, origin: string, query: string | undefined, deadline: AbortSignal): Promise<Product[]> {
   const q = encodeURIComponent(query ?? '');
-  if (platform === 'vtex') return parseVtex(await getJson(`${origin}/api/catalog_system/pub/products/search?${query ? `ft=${q}&` : ''}_from=0&_to=${LIMIT - 1}`));
-  if (platform === 'woocommerce') return parseWoo(await getJson(`${origin}/wp-json/wc/store/v1/products?search=${q}&per_page=${LIMIT}`));
-  if (!query) return parseShopifyProducts(await getJson(`${origin}/products.json?limit=${LIMIT}`), origin);
-  return parseShopifySuggest(await getJson(`${origin}/search/suggest.json?q=${q}&resources[type]=product&resources[limit]=${LIMIT}`), origin);
+  if (platform === 'vtex') return parseVtex(await getJson(`${origin}/api/catalog_system/pub/products/search?${query ? `ft=${q}&` : ''}_from=0&_to=${LIMIT - 1}`, deadline));
+  if (platform === 'woocommerce') return parseWoo(await getJson(`${origin}/wp-json/wc/store/v1/products?search=${q}&per_page=${LIMIT}`, deadline));
+  if (!query) return parseShopifyProducts(await getJson(`${origin}/products.json?limit=${LIMIT}`, deadline), origin);
+  return parseShopifySuggest(await getJson(`${origin}/search/suggest.json?q=${q}&resources[type]=product&resources[limit]=${LIMIT}`, deadline), origin);
 }
 
 /** URL de búsqueda que la tienda declara para Google (SearchAction de schema.org), con la búsqueda ya puesta. */
@@ -211,9 +217,9 @@ export function searchUrlFromJsonLd(blocks: string[], query: string): string | n
 const SEARCH_BOX = 'input[type="search"], input[name="q"], input[name="s"], input[name="Ntt"], input[name*="search" i], input[placeholder*="busca" i], input[aria-label*="busca" i]';
 
 /** Reglas de robots.txt según RFC 9309: un 4xx es "sin reglas"; un 5xx o no poder leerlo es "todo prohibido". */
-export async function fetchRobots(robotsUrl: string): Promise<ReturnType<typeof robotsParser>> {
+export async function fetchRobots(robotsUrl: string, deadline?: AbortSignal): Promise<ReturnType<typeof robotsParser>> {
   try {
-    const res = await get(robotsUrl);
+    const res = await get(robotsUrl, deadline);
     if (res.status >= 500) return robotsParser(robotsUrl, 'User-agent: *\nDisallow: /');
     return robotsParser(robotsUrl, res.ok ? await readText(res) : '');
   } catch {
@@ -221,11 +227,25 @@ export async function fetchRobots(robotsUrl: string): Promise<ReturnType<typeof 
   }
 }
 
-async function readWithBrowser(url: string, query?: string): Promise<BrowseResult> {
+const tooSlow = () => new Error(`La tienda tardó más de ${BROWSE_DEADLINE_MS / 1000} s en responder.`);
+
+async function readWithBrowser(url: string, query: string | undefined, deadline: AbortSignal): Promise<BrowseResult> {
+  if (deadline.aborted) throw tooSlow();
+  // Se revisa y se suma sin await de por medio, para que dos llamadas no pasen a la vez el mismo cupo.
+  if (openBrowsers >= MAX_BROWSERS) throw new Error('Estoy leyendo otras tiendas con el navegador. Intenta de nuevo en unos segundos.');
+  openBrowsers++;
+  try {
+    return await readWithBrowserSlot(url, query, deadline);
+  } finally {
+    openBrowsers--;
+  }
+}
+
+async function readWithBrowserSlot(url: string, query: string | undefined, deadline: AbortSignal): Promise<BrowseResult> {
   const robots = new Map<string, ReturnType<typeof fetchRobots>>();
   const allowed = async (target: string) => {
     const robotsUrl = new URL('/robots.txt', target).href;
-    if (!robots.has(robotsUrl)) robots.set(robotsUrl, fetchRobots(robotsUrl));
+    if (!robots.has(robotsUrl)) robots.set(robotsUrl, fetchRobots(robotsUrl, deadline));
     return (await robots.get(robotsUrl))!.isAllowed(target, USER_AGENT) !== false;
   };
   const robotsError = (target: string) => new Error(`El robots.txt de ${new URL(target).host} no deja que AidBot lea esta página.`);
@@ -242,7 +262,11 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
 
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
+  // Al cumplirse el plazo (o si el cliente se va) se cierra el navegador, y lo que estaba esperando falla al tiro.
+  const stop = () => { browser.close().catch(() => {}); };
+  deadline.addEventListener('abort', stop, { once: true });
   try {
+    if (deadline.aborted) throw tooSlow();
     // Sin service workers: sus pedidos no pasan por route y podrían llegar a la red interna.
     const context = await browser.newContext({ userAgent: USER_AGENT, serviceWorkers: 'block' });
     const page = await context.newPage();
@@ -283,8 +307,8 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
         const box = page.locator(SEARCH_BOX).filter({ visible: true }).first();
         if (await box.count()) {
           const before = page.url();
-          await box.fill(query);
-          await box.press('Enter');
+          await box.fill(query, { timeout: ACTION_TIMEOUT_MS });
+          await box.press('Enter', { timeout: ACTION_TIMEOUT_MS });
           await page.waitForURL((u) => u.href !== before, { timeout: 8000 }).catch(() => {});
           await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
         }
@@ -299,27 +323,32 @@ async function readWithBrowser(url: string, query?: string): Promise<BrowseResul
     if (products.length) return { source: 'browser', products };
     // El menú y el pie de página se comen el límite de texto; si la página marca su contenido principal, se usa ese.
     const main = page.locator('main').first();
-    const text = (await main.count()) ? await main.innerText() : await page.innerText('body');
+    const text = (await main.count()) ? await main.innerText({ timeout: ACTION_TIMEOUT_MS }) : await page.innerText('body', { timeout: ACTION_TIMEOUT_MS });
     return { source: 'browser', products: [], page_text: text.slice(0, PAGE_TEXT_LIMIT) };
+  } catch (err) {
+    throw deadline.aborted ? tooSlow() : err;
   } finally {
+    deadline.removeEventListener('abort', stop);
     await browser.close();
   }
 }
 
-export async function browseStore(storeUrl: string, query?: string): Promise<BrowseResult> {
+/** `signal` es el del cliente MCP: si se va, se corta todo. Además hay un plazo único para toda la llamada. */
+export async function browseStore(storeUrl: string, query?: string, signal?: AbortSignal): Promise<BrowseResult> {
+  const deadline = AbortSignal.any([AbortSignal.timeout(BROWSE_DEADLINE_MS), ...(signal ? [signal] : [])]);
   await assertPublicUrl(storeUrl);
   const { origin } = new URL(storeUrl);
-  const home = await get(storeUrl).catch(() => null);
+  const home = await get(storeUrl, deadline).catch(() => null);
   // Si la portada corta a medio leer (lenta o muy pesada) se sigue igual, solo con los headers.
   const platform = home?.ok ? detectPlatform(home.headers, await readText(home).catch(() => '')) : null;
   if (platform) {
     try {
-      return { source: platform, products: (await readPlatform(platform, origin, query)).slice(0, LIMIT) };
+      return { source: platform, products: (await readPlatform(platform, origin, query, deadline)).slice(0, LIMIT) };
     } catch { /* lector bloqueado o cambió el formato: se intenta con el navegador */ }
   }
   // Tienda que trabaja con Aid: publica su catálogo, con el id que pide pay_at_store, en la ruta del contrato.
   // shortcut: lee `/api/products` del contrato; cuando el SDK publique /.well-known/agent-actions.json (kb/ideas/modelo-de-grant.md), descubrirlo desde ahí.
-  const aidCatalog = await getJson(`${origin}/api/products`).then((d) => parseAidCatalog(d, origin, query), () => null);
+  const aidCatalog = await getJson(`${origin}/api/products`, deadline).then((d) => parseAidCatalog(d, origin, query), () => null);
   if (aidCatalog) return { source: 'aid', products: aidCatalog.slice(0, LIMIT) };
-  return readWithBrowser(storeUrl, query);
+  return readWithBrowser(storeUrl, query, deadline);
 }

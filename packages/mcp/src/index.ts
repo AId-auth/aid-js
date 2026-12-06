@@ -25,9 +25,9 @@ function buildServer() {
       query: z.string().optional().describe('Qué buscar, por ejemplo "zapatillas"'),
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
-  }, async ({ store_url, query }) => {
+  }, async ({ store_url, query }, extra) => {
     try {
-      const result = await browseStore(store_url, query);
+      const result = await browseStore(store_url, query, extra.signal);
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (err) {
       return { isError: true, content: [{ type: 'text', text: `No pude leer la tienda: ${(err as Error).message}` }] };
