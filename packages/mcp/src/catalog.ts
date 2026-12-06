@@ -14,9 +14,13 @@ export interface Product {
   /** Solo en tiendas que trabajan con Aid: es lo que pide pay_at_store. */
   id?: string;
   name: string; price: number; currency: 'CLP'; url: string; available: boolean | null;
+  description?: string;
 }
 
 export type Platform = 'vtex' | 'shopify' | 'woocommerce';
+
+// Un precio 0 o que no se pudo leer haría creer al agente que el producto es gratis.
+const hasPrice = (p: Product) => Number.isFinite(p.price) && p.price > 0;
 
 export interface BrowseResult {
   source: Platform | 'aid' | 'browser';
@@ -95,12 +99,12 @@ export function parseVtex(data: any[]): Product[] {
     const offers = p.items.flatMap((i: any) => i.sellers.map((s: any) => s.commertialOffer));
     return {
       name: p.productName,
-      price: Math.round(offers[0]?.Price ?? 0),
+      price: Math.round(offers[0]?.Price ?? NaN),
       currency: 'CLP' as const,
       url: p.link,
       available: offers.some((o: any) => o.AvailableQuantity > 0),
     };
-  });
+  }).filter(hasPrice);
 }
 
 export function parseShopifySuggest(data: any, origin: string): Product[] {
@@ -110,7 +114,7 @@ export function parseShopifySuggest(data: any, origin: string): Product[] {
     currency: 'CLP' as const,
     url: new URL(p.url, origin).href,
     available: p.available ?? null,
-  }));
+  })).filter(hasPrice);
 }
 
 export function parseShopifyProducts(data: any, origin: string): Product[] {
@@ -120,7 +124,7 @@ export function parseShopifyProducts(data: any, origin: string): Product[] {
     currency: 'CLP' as const,
     url: `${origin}/products/${p.handle}`,
     available: p.variants.some((v: any) => v.available),
-  }));
+  })).filter(hasPrice);
 }
 
 export function parseWoo(data: any[]): Product[] {
@@ -130,7 +134,7 @@ export function parseWoo(data: any[]): Product[] {
     currency: 'CLP' as const,
     url: p.permalink,
     available: p.is_in_stock,
-  }));
+  })).filter(hasPrice);
 }
 
 /** Productos del JSON-LD de schema.org (Product, ItemList, @graph) que trae la página. */
@@ -160,7 +164,7 @@ export function productsFromJsonLd(blocks: string[], pageUrl: string): Product[]
   for (const block of blocks) {
     try { visit(JSON.parse(block)); } catch { /* bloque JSON-LD roto: se ignora */ }
   }
-  return out;
+  return out.filter(hasPrice);
 }
 
 const fold = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
@@ -168,10 +172,13 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').to
 /** Catálogo de una tienda que trabaja con Aid (`GET /api/products` del contrato), o null si la respuesta no tiene esa forma. */
 export function parseAidCatalog(data: unknown, origin: string, query?: string): Product[] | null {
   if (!Array.isArray(data) || !data.length || !data.every((p) => typeof p?.id === 'string' && typeof p?.name === 'string' && Number.isInteger(p?.price))) return null;
-  const products: Product[] = data.map((p) => ({ id: p.id, name: p.name, price: p.price, currency: 'CLP', url: origin, available: null }));
+  const products: Product[] = data.map((p) => ({
+    id: p.id, name: p.name, price: p.price, currency: 'CLP', url: origin, available: null,
+    ...(typeof p.description === 'string' && { description: p.description }),
+  }));
   // La ruta del contrato no trae búsqueda, así que se filtra aquí.
   const words = fold(query ?? '').split(/\s+/).filter(Boolean);
-  const matches = products.filter((p, i) => words.every((w) => fold(`${p.name} ${data[i].description ?? ''}`).includes(w)));
+  const matches = products.filter((p) => words.every((w) => fold(`${p.name} ${p.description ?? ''}`).includes(w)));
   // shortcut: si nada calza se devuelve el catálogo entero, que en la tienda demo es chico; con catálogos grandes hay que buscar en la tienda.
   return matches.length ? matches : products;
 }
@@ -203,14 +210,23 @@ export function searchUrlFromJsonLd(blocks: string[], query: string): string | n
 // Buscadores visibles típicos: los de tipo search, los que se llaman q, s o Ntt, o los que dicen "busca".
 const SEARCH_BOX = 'input[type="search"], input[name="q"], input[name="s"], input[name="Ntt"], input[name*="search" i], input[placeholder*="busca" i], input[aria-label*="busca" i]';
 
+/** Reglas de robots.txt según RFC 9309: un 4xx es "sin reglas"; un 5xx o no poder leerlo es "todo prohibido". */
+export async function fetchRobots(robotsUrl: string): Promise<ReturnType<typeof robotsParser>> {
+  try {
+    const res = await get(robotsUrl);
+    if (res.status >= 500) return robotsParser(robotsUrl, 'User-agent: *\nDisallow: /');
+    return robotsParser(robotsUrl, res.ok ? await readText(res) : '');
+  } catch {
+    return robotsParser(robotsUrl, 'User-agent: *\nDisallow: /');
+  }
+}
+
 async function readWithBrowser(url: string, query?: string): Promise<BrowseResult> {
-  const robots = new Map<string, Promise<ReturnType<typeof robotsParser> | null>>();
+  const robots = new Map<string, ReturnType<typeof fetchRobots>>();
   const allowed = async (target: string) => {
     const robotsUrl = new URL('/robots.txt', target).href;
-    if (!robots.has(robotsUrl)) {
-      robots.set(robotsUrl, get(robotsUrl).then(async (r) => (r.ok ? robotsParser(robotsUrl, await readText(r)) : null), () => null));
-    }
-    return (await robots.get(robotsUrl))?.isAllowed(target, USER_AGENT) !== false;
+    if (!robots.has(robotsUrl)) robots.set(robotsUrl, fetchRobots(robotsUrl));
+    return (await robots.get(robotsUrl))!.isAllowed(target, USER_AGENT) !== false;
   };
   const robotsError = (target: string) => new Error(`El robots.txt de ${new URL(target).host} no deja que AidBot lea esta página.`);
 

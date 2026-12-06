@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertPublicUrl, browseStore, detectPlatform, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
+import { assertPublicUrl, browseStore, detectPlatform, fetchRobots, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
 
 test('readText corta las respuestas de más de 2 MB', async () => {
   assert.equal(await readText(new Response('hola')), 'hola');
@@ -13,7 +13,7 @@ test('tienda con Aid: trae el id y filtra la búsqueda sin importar tildes', () 
     { id: 'ruta', name: 'Ruta Gris piedra', price: 39990, description: 'Zapatilla de ciudad. Talla 42.', image_url: '' },
     { id: 'calcetines', name: 'Calcetines Pack de 3', price: 9990, description: 'Algodón.', image_url: '' },
   ];
-  assert.deepEqual(parseAidCatalog(data, origin, 'zapatilla'), [{ id: 'ruta', name: 'Ruta Gris piedra', price: 39990, currency: 'CLP', url: origin, available: null }]);
+  assert.deepEqual(parseAidCatalog(data, origin, 'zapatilla'), [{ id: 'ruta', name: 'Ruta Gris piedra', price: 39990, currency: 'CLP', url: origin, available: null, description: 'Zapatilla de ciudad. Talla 42.' }]);
   assert.equal(parseAidCatalog(data, origin, 'algodon')?.[0].id, 'calcetines');
   assert.equal(parseAidCatalog(data, origin, 'televisor')?.length, 2, 'si nada calza, todo el catálogo');
   assert.equal(parseAidCatalog([], origin), null);
@@ -109,4 +109,28 @@ test('JSON-LD: Product suelto, @graph e ItemList; ignora bloques rotos y sin pre
     { name: 'Cepillo B', price: 1990, currency: 'CLP', url: 'https://tienda.cl/p/b', available: false },
     { name: 'Cepillo C', price: 990, currency: 'CLP', url: 'https://tienda.cl/busqueda?q=cepillo', available: null },
   ]);
+});
+
+test('robots.txt según RFC 9309: 4xx sin reglas, 5xx o sin respuesta prohíbe todo', async () => {
+  const realFetch = globalThis.fetch;
+  const robotsUrl = 'https://1.1.1.1/robots.txt';
+  const page = 'https://1.1.1.1/buscar?q=cepillo';
+  const serve = (status: number, body = '') => { globalThis.fetch = (async () => new Response(body, { status })) as typeof fetch; };
+  try {
+    serve(404);
+    assert.equal((await fetchRobots(robotsUrl)).isAllowed(page, 'AidBot'), true);
+    serve(503);
+    assert.equal((await fetchRobots(robotsUrl)).isAllowed(page, 'AidBot'), false);
+    serve(200, 'User-agent: *\nDisallow: /buscar');
+    assert.equal((await fetchRobots(robotsUrl)).isAllowed(page, 'AidBot'), false);
+    globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    assert.equal((await fetchRobots(robotsUrl)).isAllowed(page, 'AidBot'), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('se descartan productos sin precio, para que el agente no los crea gratis', () => {
+  assert.deepEqual(parseVtex([{ productName: 'Sin oferta', link: 'https://x.cl/p', items: [{ sellers: [{ commertialOffer: { Price: 0, AvailableQuantity: 0 } }] }] }]), []);
+  assert.deepEqual(parseShopifyProducts({ products: [{ title: 'Sin variantes', handle: 'x', variants: [] }] }, 'https://x.cl'), []);
 });
