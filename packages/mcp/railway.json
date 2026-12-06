@@ -6,7 +6,6 @@
     "watchPatterns": ["packages/mcp/**", "pnpm-lock.yaml"]
   },
   "deploy": {
-    "restartPolicyType": "ON_FAILURE",
-    "restartPolicyMaxRetries": 5
+    "restartPolicyType": "ALWAYS"
   }
 }

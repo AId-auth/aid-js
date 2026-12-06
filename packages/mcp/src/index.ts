@@ -95,14 +95,23 @@ function buildServer() {
 
 // TODO: OAuth (kb/specs/contrato.md, "Conexión del MCP con OAuth"). Hoy cualquiera puede llamar al MCP.
 // Sin estado: un servidor y un transporte nuevos por request, como recomienda el SDK para HTTP sin sesión.
-const http = createServer(async (req, res) => {
+const httpServer = createServer(async (req, res) => {
   if (req.url !== '/mcp') return res.writeHead(404).end();
   const server = buildServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => { transport.close(); server.close(); });
-  await server.connect(transport);
-  await transport.handleRequest(req, res);
+  res.on('close', () => {
+    transport.close().catch(() => {});
+    server.close().catch(() => {});
+  });
+  // Un error sin capturar acá bota el proceso entero, y con él a todos los que están usando el MCP.
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res);
+  } catch (err) {
+    console.error('mcp: error atendiendo un request', err);
+    if (!res.headersSent) res.writeHead(500).end();
+  }
 });
 
 const port = Number(process.env.PORT ?? 3333);
-http.listen(port, () => console.log(`MCP de Aid en http://localhost:${port}/mcp`));
+httpServer.listen(port, () => console.log(`MCP de Aid en http://localhost:${port}/mcp`));
