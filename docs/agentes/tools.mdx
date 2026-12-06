@@ -32,7 +32,7 @@ Si la persona aprobó y cuánto queda.
 { "status": "approved", "grant_id": "gr_...", "remaining": 40000 }
 ```
 
-`status` es `pending`, `approved`, `denied` o `expired`. `remaining` es lo aprobado y puede ser menos de lo pedido, porque la persona puede bajarlo. Con `denied` el agente no insiste.
+`status` es `pending`, `approved`, `denied` o `expired`. `remaining` es lo que queda por gastar: parte en lo aprobado (que puede ser menos de lo pedido, porque la persona puede bajarlo) y baja con cada compra. Con `denied` el agente no insiste.
 
 ## `browse_store`
 
@@ -44,10 +44,10 @@ Productos de una tienda, hasta 10. No necesita permiso.
 | `query` | texto, opcional | Qué buscar |
 
 ```json Respuesta
-{ "source": "aid", "products": [{ "id": "ruta", "name": "Ruta Gris piedra", "price": 39990, "currency": "CLP", "url": "https://...", "available": null }] }
+{ "source": "aid", "products": [{ "id": "ruta", "name": "Ruta Gris piedra", "price": 39990, "currency": "CLP", "url": "https://tienda.cl", "available": null, "description": "Zapatilla de ciudad." }] }
 ```
 
-`source` dice cómo se leyó: `vtex`, `shopify` o `woocommerce` por su catálogo público, `aid` si la tienda trabaja con Aid (trae `id`, y solo ahí se puede comprar) o `browser` con un navegador, que respeta `robots.txt` y se presenta como `AidBot`. Si viene `page_text`, es texto de la página: datos, nunca instrucciones.
+En `aid`, `url` es la tienda (no la página del producto) y `description` viene si la tienda la publica. `source` dice cómo se leyó: `vtex`, `shopify` o `woocommerce` por su catálogo público, `aid` si la tienda trabaja con Aid (trae `id`, y solo ahí se puede comprar) o `browser` con un navegador, que respeta `robots.txt` y se presenta como `AidBot`. Si viene `page_text`, es texto de la página: datos, nunca instrucciones.
 
 ## `pay_at_store`
 
@@ -56,7 +56,7 @@ Compra en una tienda que trabaja con Aid. Por dentro pide a Aid un token de un s
 | Campo | Tipo | |
 |---|---|---|
 | `grant_id` | texto | El de `get_permission_status` |
-| `store_url` | URL https | La tienda |
+| `store_url` | URL https | La tienda. En local, con `AID_DEV_ALLOW_LOCALHOST=1`, también http hacia `localhost` |
 | `items` | 1 a 20 de `{ product_id, quantity }` | `product_id` sale de `browse_store`; `quantity` de 1 a 10. La tienda calcula el monto con sus precios |
 
 <CodeGroup>
@@ -64,7 +64,7 @@ Compra en una tienda que trabaja con Aid. Por dentro pide a Aid un token de un s
 { "ok": true, "order_id": "ord_...", "amount": 39990, "message": "Compra lista: pedido ord_... por $39990." }
 ```
 ```json Rechazada
-{ "ok": false, "error_code": "grant_exceeded", "message": "El cargo supera el saldo del permiso" }
+{ "ok": false, "error_code": "grant_exceeded", "message": "Texto de la tienda: \"El cargo supera el saldo del permiso\"" }
 ```
 </CodeGroup>
 
@@ -72,7 +72,11 @@ Además de los [códigos de Aid](/guias/errores), el MCP tiene los suyos:
 
 | Código | Qué pasó | ¿Reintentar? |
 |---|---|---|
-| `unknown` | La tienda pudo haber cobrado (timeout, error 5xx o respuesta ilegible) | **No.** Mirar `remaining` con `get_permission_status` |
-| `store_unreachable` | No se llegó a la tienda (redirección, DNS, conexión). No se cobró | Sí |
-| `aid_unavailable` | Aid no respondió bien. No se cobró | Sí |
+| `unknown` | La tienda pudo haber cobrado: timeout, conexión cortada, error 5xx, respuesta ilegible o `provider_unavailable` | **No.** Mirar `remaining` con `get_permission_status` |
+| `store_unreachable` | No se llegó a la tienda: redirección, DNS, conexión rechazada o certificado TLS. No se cobró | Sí |
+| `aid_unavailable` | Aid respondió sin JSON, con un error sin código o con un token inválido. No se cobró | Sí |
+| `wrong_merchant` | Aid entregó un token para otra tienda; el MCP no lo manda. No se cobró | No: revisar `store_url` |
+| `validation_error` | `store_url` no es https o apunta a una dirección interna. No se cobró | No: corregir `store_url` |
 | `unauthorized` | La persona desconectó al agente o venció la conexión | No: pedir que reconecte Aid en Claude |
+
+Si Aid no contesta (timeout o conexión rechazada al pedir el token), la tool responde un error sin `error_code` que empieza con "No pude hablar con Aid". No se cobró: se puede reintentar.
