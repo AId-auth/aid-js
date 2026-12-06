@@ -1,0 +1,149 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Aid, AidError } from '../src/index.ts';
+
+const wireCharge = (over: Record<string, unknown> = {}) => ({
+  id: 'ch_1', merchant_id: 'mer_1', grant_id: 'gr_1', order_id: 'ord_1',
+  mode: 'aid', status: 'captured', amount: 34990, refunded_amount: 0, currency: 'CLP',
+  provider: 'transbank_oneclick', provider_ref: 'bo_1',
+  cart: [{ name: 'Paso Hueso 42', quantity: 1, unit_amount: 34990 }],
+  failure_code: null, reserved_until: null, created_at: '2026-12-05T20:00:00Z',
+  ...over,
+});
+
+type Call = { url: string; init: RequestInit };
+
+function fakeFetch(respond: (call: Call) => Response | Promise<Response>) {
+  const calls: Call[] = [];
+  const fn = (async (url: string, init: RequestInit) => {
+    const call = { url, init };
+    calls.push(call);
+    return respond(call);
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const params = {
+  token: 'eyJ.token',
+  amount: 34990,
+  orderId: 'ord_1',
+  description: 'Paso Hueso talla 42',
+  cart: [{ name: 'Paso Hueso 42', quantity: 1, unitAmount: 34990 }],
+};
+
+test('charges.create manda POST /charges en snake_case con auth e Idempotency-Key', async () => {
+  const f = fakeFetch(() => json(wireCharge()));
+  const aid = new Aid({ secretKey: 'sk_test', baseUrl: 'https://mock.aid/', fetch: f.fn });
+  const charge = await aid.charges.create(params);
+
+  const { url, init } = f.calls[0];
+  assert.equal(url, 'https://mock.aid/charges');
+  assert.equal(init.method, 'POST');
+  const h = init.headers as Record<string, string>;
+  assert.equal(h.Authorization, 'Bearer sk_test');
+  assert.equal(h['Idempotency-Key'], 'ord_1');
+  assert.deepEqual(JSON.parse(init.body as string), {
+    token: 'eyJ.token', amount: 34990, currency: 'CLP', order_id: 'ord_1',
+    description: 'Paso Hueso talla 42', cart: [{ name: 'Paso Hueso 42', quantity: 1, unit_amount: 34990 }],
+  });
+
+  assert.equal(charge.status, 'captured');
+  assert.equal(charge.orderId, 'ord_1');
+  assert.equal(charge.providerRef, 'bo_1');
+  assert.deepEqual(charge.cart, [{ name: 'Paso Hueso 42', quantity: 1, unitAmount: 34990 }]);
+});
+
+test('verify manda POST /verify y devuelve el charge reservado', async () => {
+  const f = fakeFetch(() => json(wireCharge({ mode: 'merchant', status: 'reserved', reserved_until: '2026-12-05T20:15:00Z' })));
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+  const charge = await aid.verify(params);
+  assert.equal(f.calls[0].url, 'https://mock.aid/verify');
+  assert.equal((f.calls[0].init.headers as Record<string, string>)['Idempotency-Key'], 'ord_1');
+  assert.equal(charge.status, 'reserved');
+  assert.equal(charge.reservedUntil, '2026-12-05T20:15:00Z');
+});
+
+test('reportResult, refund y retrieve usan las rutas del contrato', async () => {
+  const f = fakeFetch(() => json(wireCharge()));
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+  await aid.charges.reportResult('ch_1', { status: 'captured', providerRef: 'x1' });
+  await aid.charges.refund('ch_1', { amount: 1000 });
+  await aid.charges.refund('ch_1');
+  await aid.charges.retrieve('ch_1');
+
+  assert.deepEqual(f.calls.map((c) => [c.init.method, c.url, c.init.body ?? null]), [
+    ['POST', 'https://mock.aid/charges/ch_1/result', '{"status":"captured","provider_ref":"x1"}'],
+    ['POST', 'https://mock.aid/charges/ch_1/refund', '{"amount":1000}'],
+    ['POST', 'https://mock.aid/charges/ch_1/refund', '{}'],
+    ['GET', 'https://mock.aid/charges/ch_1', null],
+  ]);
+});
+
+test('error de Aid se lanza como AidError con code, status y provider_code', async () => {
+  const f = fakeFetch(() => json({ error: { code: 'grant_exceeded', message: 'El cargo supera el saldo del permiso' } }, 402));
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+  await assert.rejects(aid.charges.create(params), (e: unknown) => {
+    assert.ok(e instanceof AidError);
+    assert.equal(e.code, 'grant_exceeded');
+    assert.equal(e.status, 402);
+    return true;
+  });
+
+  const g = fakeFetch(() => json({ error: { code: 'payment_failed', message: 'Rechazado', provider_code: -97 } }, 402));
+  const aid2 = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: g.fn });
+  await assert.rejects(aid2.charges.create(params), { code: 'payment_failed', providerCode: '-97' });
+});
+
+test('fail-closed: si Aid no responde en 3 s se rechaza con provider_unavailable', async () => {
+  const f = fakeFetch(
+    ({ init }) =>
+      new Promise<Response>((_, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+      }),
+  );
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn, timeoutMs: 50 });
+  await assert.rejects(aid.charges.create(params), { code: 'provider_unavailable', status: 503 });
+});
+
+test('fail-closed: error de red, 500 sin JSON o respuesta que no es Charge', async () => {
+  const cases = [
+    () => Promise.reject(new TypeError('fetch failed')),
+    () => new Response('Internal error', { status: 500 }),
+    () => json({ ok: true }),
+    () => new Response('<html>', { status: 200 }),
+  ];
+  for (const respond of cases) {
+    const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: fakeFetch(respond).fn });
+    await assert.rejects(aid.charges.create(params), { code: 'provider_unavailable' });
+  }
+});
+
+test('valida antes de llamar: monto entero positivo, CLP, token y orderId', async () => {
+  const f = fakeFetch(() => json(wireCharge()));
+  const aid = new Aid({ secretKey: 'sk', baseUrl: 'https://mock.aid', fetch: f.fn });
+  for (const bad of [
+    { ...params, amount: 100.5 },
+    { ...params, amount: 0 },
+    { ...params, token: '' },
+    { ...params, orderId: '' },
+    { ...params, currency: 'USD' as 'CLP' },
+  ]) {
+    await assert.rejects(aid.charges.create(bad), { code: 'validation_error' });
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('lee AID_SECRET_KEY y AID_API_URL del entorno', () => {
+  process.env.AID_SECRET_KEY = 'sk_env';
+  process.env.AID_API_URL = 'https://env.aid';
+  try {
+    assert.doesNotThrow(() => new Aid());
+  } finally {
+    delete process.env.AID_SECRET_KEY;
+    delete process.env.AID_API_URL;
+  }
+  assert.throws(() => new Aid(), /secretKey/);
+});

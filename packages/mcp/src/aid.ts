@@ -1,0 +1,140 @@
+// Llamadas del MCP a la API de Aid (endpoints /agent/* de kb/specs/contrato.md).
+import { assertPublicUrl, readJson, USER_AGENT } from './catalog.ts';
+
+const AID_API_URL = (process.env.AID_API_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+const AID_TIMEOUT_MS = 10_000;
+
+export class AidApiError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function callAidApi(method: 'GET' | 'POST', path: string, body?: unknown): Promise<any> {
+  // TODO: identidad del agente. La API real la va a pedir cuando esté el OAuth (kb/specs/contrato.md, "Conexión del MCP con OAuth"); el mock no la revisa.
+  const res = await fetch(`${AID_API_URL}${path}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(AID_TIMEOUT_MS),
+  });
+  const data = await readJson(res).catch(() => null);
+  // Sin JSON es Aid caído o un proxy delante. provider_unavailable quiere decir otra cosa en el contrato (Transbank no respondió).
+  if (!res.ok || data === null) throw new AidApiError(data?.error?.code ?? 'aid_unavailable', data?.error?.message ?? `Aid respondió ${res.status}`);
+  return data;
+}
+
+// Un mailto: o urn: no tiene dominio, y sin dominio el permiso quedaría para cualquier tienda sin que el agente lo sepa.
+function merchantDomain(storeUrl: string) {
+  const { protocol, hostname } = new URL(storeUrl);
+  if ((protocol !== 'https:' && protocol !== 'http:') || !hostname) {
+    throw new AidApiError('validation_error', 'store_url tiene que ser la dirección http o https de la tienda.');
+  }
+  return hostname;
+}
+
+export async function requestPermission(input: { description: string; max_amount: number; duration_minutes: number; store_url?: string }) {
+  const request = await callAidApi('POST', '/agent/grant-requests', {
+    description: input.description,
+    max_amount: input.max_amount,
+    duration_seconds: input.duration_minutes * 60,
+    // Sin tienda, el permiso sirve en cualquier tienda que trabaje con Aid.
+    ...(input.store_url && { merchant_domain: merchantDomain(input.store_url) }),
+  });
+  return { request_id: request.id, status: request.status, message: 'Le pedí permiso a la persona en su teléfono.' };
+}
+
+export async function getPermissionStatus(requestId: string) {
+  const request = await callAidApi('GET', `/agent/grant-requests/${encodeURIComponent(requestId)}`);
+  if (!request.grant_id) return { status: request.status };
+  // La persona pudo bajar el monto al aprobar: el saldo real sale del grant, no de lo que pidió el agente.
+  const grant = await callAidApi('GET', `/agent/grants/${encodeURIComponent(request.grant_id)}`);
+  return { status: request.status, grant_id: grant.id, remaining: grant.remaining };
+}
+
+type PayResult = { ok: true; order_id: string; amount: number; message: string } | { ok: false; error_code: string; message: string };
+
+const CHECKOUT_TIMEOUT_MS = 60_000;
+
+// Errores de fetch (undici, en err.cause) que pasan antes de que la tienda reciba el pedido: reintentar no cobra dos veces.
+const NOT_SENT_CODES = /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_)/;
+
+function notSent(err: unknown, hostname: string): PayResult | null {
+  const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+  if (cause?.message === 'unexpected redirect') {
+    return { ok: false, error_code: 'store_unreachable', message: `${hostname} redirige a otra dirección y no sigo redirecciones con el token. No se cobró nada: reintenta con la dirección final de la tienda (por ejemplo con https://www.).` };
+  }
+  if (cause?.code && NOT_SENT_CODES.test(cause.code)) {
+    return { ok: false, error_code: 'store_unreachable', message: `No pude conectarme de forma segura con ${hostname} (${cause.code}). No se cobró nada: puedes reintentar.` };
+  }
+  return null;
+}
+
+const unknownOutcome = (detail: string): PayResult => ({
+  ok: false,
+  error_code: 'unknown',
+  message: `${detail} No sé si la tienda cobró: no reintentes. Revisa cuánto queda con get_permission_status (remaining) y cuéntale a la persona.`,
+});
+
+/** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
+export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }): Promise<PayResult> {
+  const { protocol, origin, hostname } = new URL(input.store_url);
+  const devLoopback = process.env.AID_DEV_ALLOW_LOCALHOST === '1' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
+  if (protocol !== 'https:' && !devLoopback) {
+    return { ok: false, error_code: 'validation_error', message: 'Solo compro en tiendas con https: el token de pago no viaja sin cifrar.' };
+  }
+  try {
+    await assertPublicUrl(input.store_url);
+  } catch (err) {
+    // Con code es un problema de DNS (se puede reintentar); sin code, una dirección interna o inválida.
+    const code = (err as { code?: string }).code ? 'store_unreachable' : 'validation_error';
+    return { ok: false, error_code: code, message: `No puedo comprar en esa tienda: ${(err as Error).message}` };
+  }
+  let token: string;
+  let merchant: { domain?: string } | undefined;
+  try {
+    ({ token, merchant } = await callAidApi('POST', `/agent/grants/${encodeURIComponent(input.grant_id)}/tokens`, { merchant_domain: hostname }));
+  } catch (err) {
+    if (err instanceof AidApiError) return { ok: false, error_code: err.code, message: err.message };
+    throw err;
+  }
+  if (typeof token !== 'string' || token.length < 16) return { ok: false, error_code: 'aid_unavailable', message: 'Aid no entregó un token válido. No se cobró nada.' };
+  // El token solo sirve en la tienda para la que Aid lo emitió: si no calza, mandarlo acá sería entregárselo a otro.
+  if (merchant?.domain !== hostname) {
+    return { ok: false, error_code: 'wrong_merchant', message: `Aid emitió el token para otra tienda, no para ${hostname}. No lo mandé y no se cobró nada.` };
+  }
+  // Lo que escribe la tienda llega al modelo: se recorta, se rotula y nunca lleva el token (H16).
+  const fromStore = (text: unknown, max: number) => String(text ?? '').replaceAll(token, '[token]').slice(0, max);
+
+  let res: Response;
+  try {
+    res = await fetch(`${origin}/api/aid/checkout`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': USER_AGENT },
+      body: JSON.stringify({ items: input.items }),
+      // Sin redirecciones: el token no puede terminar en otra dirección.
+      redirect: 'error',
+      // La tienda espera a que Aid cobre, y Aid puede esperar hasta 45 s a Transbank (H8).
+      signal: AbortSignal.timeout(CHECKOUT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return notSent(err, hostname) ?? unknownOutcome('La tienda no respondió a tiempo.');
+  }
+  let data: any;
+  try {
+    data = await readJson(res);
+  } catch {
+    return unknownOutcome(`La tienda respondió ${res.status} con algo que no entiendo.`);
+  }
+  if (res.ok && data?.ok === true && /^[\w-]{1,100}$/.test(data.order_id) && Number.isInteger(data.amount)) {
+    return { ok: true, order_id: data.order_id, amount: data.amount, message: `Compra lista: pedido ${data.order_id} por $${data.amount}.` };
+  }
+  const code = typeof data?.error?.code === 'string' ? fromStore(data.error.code, 50) : null;
+  // Solo un 4xx con el formato del contrato es un rechazo seguro. provider_unavailable es "Transbank no respondió y el cargo quedó reservado" (H8).
+  if (res.status >= 400 && res.status < 500 && data?.ok === false && code && code !== 'provider_unavailable') {
+    return { ok: false, error_code: code, message: `Texto de la tienda: "${fromStore(data.error.message, 300)}"` };
+  }
+  return unknownOutcome(`La tienda respondió ${res.status}${code ? ` (${code})` : ''}.`);
+}

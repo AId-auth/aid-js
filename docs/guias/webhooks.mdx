@@ -1,0 +1,62 @@
+---
+title: "Webhooks"
+description: "Aid avisa a tu tienda cuando cambia un cargo."
+---
+
+Aid hace `POST` a la `webhook_url` de tu tienda con un evento cuando un cargo cambia de estado. Úsalos para enterarte de devoluciones y de cobros que quedaron en `provider_unavailable` y después se confirmaron.
+
+```json
+{ "id": "evt_3fQ1", "type": "charge.captured", "created_at": "2026-12-05T15:04:05Z", "data": { "charge": { "id": "ch_Xk2pQ9", "order_id": "ord_8f2c1a", "status": "captured", "...": "..." } } }
+```
+
+| `type` | Cuándo |
+|---|---|
+| `charge.captured` | Se cobró (también cuando un cobro dudoso se confirma después) |
+| `charge.failed` | No se cobró |
+| `charge.refunded` | Hubo una devolución, total o parcial (`refunded_amount`) |
+| `charge.expired` | Venció una reserva del modo A sin que la tienda avisara |
+
+## Verificar la firma
+Cada request trae `Aid-Signature: t=<unix>,v1=<hex>`. `v1` es HMAC-SHA256 de `<t>.<body>` con tu **webhook secret**. Usa el body **crudo**, tal como llegó, no el JSON ya parseado. Rechaza si la firma no calza o si `t` tiene más de 5 minutos.
+
+<CodeGroup>
+```ts TypeScript (Next.js)
+import { verifyWebhook, AidError } from '@aid-auth/node';
+
+export async function POST(request: Request) {
+  try {
+    const event = verifyWebhook(await request.text(), request.headers.get('aid-signature'), process.env.AID_WEBHOOK_SECRET!);
+    await aplicar(event); // event.data.charge viene en camelCase
+    return Response.json({ received: true });
+  } catch (e) {
+    if (e instanceof AidError) return Response.json({ error: { code: e.code, message: e.message } }, { status: 401 });
+    throw e;
+  }
+}
+```
+
+```python Python (Flask)
+import hashlib, hmac, json, os, time
+from flask import Flask, request, abort
+
+app = Flask(__name__)
+
+@app.post("/api/aid/webhooks")
+def aid_webhook():
+    raw = request.get_data()  # body crudo
+    parts = dict(p.split("=", 1) for p in request.headers.get("Aid-Signature", "").split(",") if "=" in p)
+    t, v1 = parts.get("t", ""), parts.get("v1", "")
+    if not t.isdigit() or abs(time.time() - int(t)) > 300:
+        abort(401)
+    expected = hmac.new(os.environ["AID_WEBHOOK_SECRET"].encode(), f"{t}.".encode() + raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, v1):
+        abort(401)
+    aplicar(json.loads(raw))
+    return {"received": True}
+```
+</CodeGroup>
+
+## Buenas prácticas
+- **Idempotencia:** guarda el `id` del evento y no lo apliques dos veces.
+- **Fail-closed:** no confíes en un evento sin firma válida. Compara `order_id` y `amount` con tu pedido antes de cambiarlo.
+- Responde `2xx` rápido y haz el trabajo pesado después.

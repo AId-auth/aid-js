@@ -1,0 +1,167 @@
+---
+title: "Quickstart"
+description: "Cobra la primera compra de un agente en 3 pasos."
+---
+
+El agente llega a tu checkout con un token de Aid. Tu backend calcula el monto con tus precios y le pasa el token a Aid. Si Aid responde `captured`, despachas.
+
+<Steps>
+  <Step title="Configura tu llave">
+    Aid te entrega una **secret key** (`sk_...`) al registrar tu tienda. Va solo en tu backend, nunca en el navegador.
+
+    ```bash .env
+    AID_SECRET_KEY=sk_test_demo
+    AID_API_URL=http://localhost:3000
+    ```
+
+    <Info>
+    `sk_test_demo` funciona contra la API mock. Ver [Probar en local](/guias/probar).
+    </Info>
+
+    En JavaScript, instala el SDK:
+
+    <CodeGroup>
+    ```bash npm
+    npm install @aid-auth/node
+    ```
+    ```bash pnpm
+    pnpm add @aid-auth/node
+    ```
+    </CodeGroup>
+
+    En otros lenguajes es una llamada HTTP: no hace falta SDK.
+  </Step>
+
+  <Step title="Cobra en tu checkout">
+    El agente llama a `POST /api/aid/checkout` de tu tienda con `Authorization: Bearer <token de Aid>` y los productos. Tu backend:
+    1. Calcula el monto **con tus precios**. Nunca confíes en un monto que mande el agente.
+    2. Crea un `order_id` único y **guarda el pedido como pendiente, con los datos del cobro, antes de llamar a Aid**. Si Aid no alcanza a responder, ese pedido es el que reintentas o el que confirma el webhook.
+    3. Llama a `POST /charges` con el token. El `order_id` va también como `Idempotency-Key`: el mismo `order_id` con el mismo body nunca cobra dos veces.
+
+    <CodeGroup>
+    ```ts TypeScript
+    import { Aid, AidError } from '@aid-auth/node';
+
+    // Lee AID_SECRET_KEY y AID_API_URL. En /charges Aid puede esperar hasta 45 s al banco:
+    // no uses el timeout por defecto del SDK (3 s).
+    const aid = new Aid({ timeoutMs: 55_000 });
+
+    export async function checkout(token: string, items: { product_id: string; quantity: number }[]) {
+      const cart = items.map((i) => ({ name: nombre(i.product_id), quantity: i.quantity, unitAmount: precio(i.product_id) }));
+      const amount = cart.reduce((s, l) => s + l.unitAmount * l.quantity, 0);
+      const orderId = `ord_${crypto.randomUUID()}`;
+      const params = { token, amount, orderId, description: 'Compra en Mi Tienda', cart };
+      await guardarPedido({ orderId, estado: 'pendiente', params }); // antes de llamar a Aid
+
+      try {
+        const charge = await aid.charges.create(params);
+        if (charge.status === 'captured' && charge.amount === amount) {
+          await marcarPedido(orderId, 'pagado');
+          await despachar(orderId);
+          return { ok: true, order_id: orderId, amount };
+        }
+        if (charge.status !== 'reserved') await marcarPedido(orderId, 'rechazado');
+        return { ok: false, error: { code: 'payment_failed', message: `El cargo quedó ${charge.status}` } };
+      } catch (e) {
+        if (!(e instanceof AidError)) throw e;
+        // provider_unavailable: no se sabe si se cobró. El pedido queda pendiente (ver Errores).
+        if (e.code !== 'provider_unavailable') await marcarPedido(orderId, 'rechazado');
+        return { ok: false, error: { code: e.code, message: e.message } };
+      }
+    }
+    ```
+
+    ```bash curl
+    curl -X POST "$AID_API_URL/charges" \
+      -H "Authorization: Bearer $AID_SECRET_KEY" \
+      -H "Idempotency-Key: ord_8f2c1a" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "token": "<token que mandó el agente>",
+        "amount": 29990,
+        "currency": "CLP",
+        "order_id": "ord_8f2c1a",
+        "description": "Compra en Mi Tienda",
+        "cart": [{ "name": "Zapatillas Costa", "quantity": 1, "unit_amount": 29990 }]
+      }'
+    ```
+
+    ```python Python
+    import os, uuid, requests
+
+    def checkout(token, items):
+        cart = [{"name": nombre(i["product_id"]), "quantity": i["quantity"], "unit_amount": precio(i["product_id"])} for i in items]
+        amount = sum(l["unit_amount"] * l["quantity"] for l in cart)
+        order_id = f"ord_{uuid.uuid4().hex}"
+        body = {"token": token, "amount": amount, "currency": "CLP", "order_id": order_id,
+                "description": "Compra en Mi Tienda", "cart": cart}
+        guardar_pedido(order_id, estado="pendiente", body=body)  # antes de llamar a Aid
+
+        try:
+            r = requests.post(
+                f"{os.environ['AID_API_URL']}/charges",
+                headers={"Authorization": f"Bearer {os.environ['AID_SECRET_KEY']}", "Idempotency-Key": order_id},
+                json=body,
+                timeout=55,  # Aid puede esperar hasta 45 s al banco
+            )
+            charge = r.json()
+        except (requests.RequestException, ValueError):
+            # No se sabe si se cobró: el pedido queda pendiente (ver Errores).
+            return {"ok": False, "error": {"code": "provider_unavailable", "message": "Aid no respondió"}}
+
+        if r.status_code != 200:
+            if charge["error"]["code"] != "provider_unavailable":
+                marcar_pedido(order_id, "rechazado")
+            return {"ok": False, "error": charge["error"]}
+        if charge["status"] == "captured" and charge["amount"] == amount:
+            marcar_pedido(order_id, "pagado")
+            despachar(order_id)
+            return {"ok": True, "order_id": order_id, "amount": amount}
+        if charge["status"] != "reserved":
+            marcar_pedido(order_id, "rechazado")
+        return {"ok": False, "error": {"code": "payment_failed", "message": f"El cargo quedó {charge['status']}"}}
+    ```
+    </CodeGroup>
+
+    <Note>
+    Si tu checkout corre en una función serverless, su duración máxima tiene que pasar los 55 s. En Next.js en Vercel: `export const maxDuration = 60` en la ruta.
+    </Note>
+
+    Respuesta si se cobró:
+
+    ```json
+    {
+      "id": "ch_Xk2pQ9", "status": "captured", "mode": "aid",
+      "order_id": "ord_8f2c1a", "amount": 29990, "refunded_amount": 0, "currency": "CLP",
+      "provider": "transbank_oneclick", "provider_ref": "c3f1...", "...": "..."
+    }
+    ```
+  </Step>
+
+  <Step title="Responde al agente según el resultado">
+    Si Aid rechaza, la plata no se movió. Devuelve el `code` al agente para que le explique a la persona:
+
+    ```json
+    { "ok": false, "error": { "code": "grant_exceeded", "message": "El cargo supera el saldo del permiso" } }
+    ```
+
+    | `code` | Qué pasó |
+    |---|---|
+    | `grant_exceeded` | La compra supera el saldo del permiso |
+    | `grant_revoked` / `grant_expired` | La persona revocó el permiso o venció |
+    | `token_already_used` / `token_expired` | El token ya se usó o venció: el agente pide otro |
+    | `wrong_merchant` | El token es para otra tienda |
+    | `provider_unavailable` | Aid o el banco no respondieron. **No despaches** |
+
+    Todos los códigos en [Errores](/guias/errores).
+  </Step>
+</Steps>
+
+<Warning>
+**Fail-closed.** Despacha solo si el cargo vuelve `captured` con tu monto. Si Aid no responde, se demora o devuelve algo que no esperabas, no despaches: el SDK lo convierte en `provider_unavailable`. Por defecto el SDK corta a los 3 s; con `POST /charges` súbelo a 55 s (`timeoutMs`), o se cortan compras que Aid sí cobró.
+</Warning>
+
+## Siguientes pasos
+- [Webhooks](/guias/webhooks): entérate de devoluciones y de cobros que se confirmaron después.
+- [Modo A](/guias/modo-a): si prefieres cobrar con tu propia pasarela.
+- [Probar en local](/guias/probar) contra la API mock.

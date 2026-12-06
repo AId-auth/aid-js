@@ -1,0 +1,34 @@
+---
+title: "Modo A: tu tienda cobra"
+description: "Aid verifica y reserva; tú cobras con tu pasarela."
+---
+
+Si ya tienes una pasarela que cobra sin la persona presente (por ejemplo Oneclick de tu tienda), puedes seguir usándola. Aid verifica el permiso y **reserva** el monto; tú cobras y avisas el resultado. La persona tiene que haber inscrito su tarjeta en tu pasarela.
+
+<Steps>
+  <Step title="Verifica y reserva">
+    `POST /verify`, con el mismo body que `/charges`. Si responde `200`, el cargo viene `reserved` con `reserved_until`.
+  </Step>
+  <Step title="Cobra con tu pasarela">
+    Por el monto exacto que reservaste.
+  </Step>
+  <Step title="Avisa el resultado">
+    `POST /charges/{id}/result` con `captured` o `failed`. `failed` libera la reserva. Si no avisas antes de `reserved_until`, la reserva vence sola (`charge.expired`).
+  </Step>
+</Steps>
+
+```ts TypeScript
+const reserva = await aid.verify({ token, amount, orderId, description, cart });
+if (reserva.status !== 'reserved' || reserva.amount !== amount) throw new Error('Reserva inesperada');
+
+const cobro = await miPasarela.cobrar(amount);
+const final = await aid.charges.reportResult(reserva.id, {
+  status: cobro.ok ? 'captured' : 'failed',
+  providerRef: cobro.id,
+});
+if (cobro.ok && final.status === 'captured') await despachar(orderId);
+```
+
+<Warning>
+Si tu pasarela cobró pero Aid no confirma el `captured` (error o timeout), **anula el cobro en tu pasarela** y no despaches. El gasto tiene que quedar registrado en el permiso de la persona.
+</Warning>

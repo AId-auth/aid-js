@@ -1,0 +1,14 @@
+{
+  "name": "aid-js",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "docs:sync": "cp spec/openapi.yaml docs/openapi.yaml",
+    "docs:check": "cmp spec/openapi.yaml docs/openapi.yaml && cd docs && npx --yes mint validate && npx --yes mint broken-links",
+    "docs:dev": "cd docs && npx --yes mint dev"
+  }
+}

@@ -1,0 +1,45 @@
+---
+title: "Aid para tiendas"
+description: "Cobra compras que hace un agente de IA, con el permiso firmado de la persona."
+---
+
+Los agentes de IA ya compran por las personas. Con Aid, la persona le da a su agente un permiso concreto (por ejemplo, gastar hasta $30.000 en los próximos 15 minutos) y lo firma con su biometría en el teléfono. Tu tienda verifica ese permiso con Aid en una llamada antes de despachar.
+
+<Columns cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Integra en 3 pasos con TypeScript, curl o Python.
+  </Card>
+  <Card title="Referencia de la API" icon="code" href="/api-reference/cobros/cobrar-modo-b">
+    `/charges`, `/verify`, devoluciones y errores.
+  </Card>
+</Columns>
+
+## Cómo funciona
+
+<Steps>
+  <Step title="El agente pide permiso">
+    La persona lo aprueba en la app de Aid: cuánto, por cuánto tiempo y, si quiere, en qué tienda.
+  </Step>
+  <Step title="El agente compra en tu tienda">
+    Llama a tu checkout con un token de Aid de un solo uso, amarrado a tu tienda.
+  </Step>
+  <Step title="Tu backend le pasa el token a Aid">
+    Aid valida el permiso, descuenta el monto y cobra. Tú despachas solo si el cargo vuelve `captured`.
+  </Step>
+</Steps>
+
+## Lo que ganas
+- **Prueba de autorización:** cada compra queda amarrada a un permiso que la persona firmó.
+- **Sin manejar tarjetas:** en el modo por defecto, Aid cobra con el medio de pago que la persona inscribió (Transbank Oneclick Mall o Payku).
+- **El agente nunca gasta de más:** el tope es global entre todas las tiendas, y la persona revoca al instante.
+
+## Dos modos de cobro
+| | Modo B: Aid cobra (por defecto) | Modo A: tu tienda cobra |
+|---|---|---|
+| Llamada | `POST /charges` | `POST /verify` + `POST /charges/{id}/result` |
+| Tarjeta | La persona la inscribe una vez, en Aid | La persona la inscribe en tu pasarela |
+| Guía | [Quickstart](/quickstart) | [Modo A](/guias/modo-a) |
+
+<Note>
+Montos en pesos chilenos (CLP), enteros. Todo lo que viaja por HTTP va en `snake_case`; el SDK de JavaScript lo entrega en `camelCase`.
+</Note>
