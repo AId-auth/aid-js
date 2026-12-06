@@ -137,3 +137,29 @@ test('con NODE_ENV=production y AID_DEV_NO_AUTH=1 el MCP no parte', () => {
   assert.equal(out.status, 1);
   assert.match(out.stderr, /AID_DEV_NO_AUTH=1 no se puede usar con NODE_ENV=production/);
 });
+
+// Carga la configuración del MCP en otro proceso, solo con estas variables. Importa auth.ts y no index.ts para no abrir un puerto.
+const loadConfig = (env: Record<string, string>) =>
+  spawnSync(process.execPath, ['--input-type=module', '-e', "await import('./src/auth.ts')"], {
+    cwd: new URL('..', import.meta.url),
+    env,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+
+test('en producción no parte sin MCP_RESOURCE_URL ni AID_ISSUER, con AID_ISSUER sin https ni con un path distinto de /mcp', () => {
+  const prod = { NODE_ENV: 'production', MCP_RESOURCE_URL: 'https://mcp.aid.example/mcp', AID_ISSUER: 'https://api.aid.example' };
+  assert.equal(loadConfig(prod).status, 0, 'con todo bien parte');
+  assert.equal(loadConfig({}).status, 0, 'en local usa los defaults');
+  const broken: [string, Record<string, string>, RegExp][] = [
+    ['sin MCP_RESOURCE_URL', { ...prod, MCP_RESOURCE_URL: '' }, /Falta MCP_RESOURCE_URL/],
+    ['sin AID_ISSUER', { ...prod, AID_ISSUER: '' }, /Falta AID_ISSUER/],
+    ['AID_ISSUER con http', { ...prod, AID_ISSUER: 'http://api.aid.example' }, /AID_ISSUER tiene que ser https/],
+    ['MCP_RESOURCE_URL sin /mcp', { ...prod, MCP_RESOURCE_URL: 'https://mcp.aid.example' }, /MCP_RESOURCE_URL tiene que terminar en \/mcp/],
+  ];
+  for (const [why, env, message] of broken) {
+    const out = loadConfig(env);
+    assert.equal(out.status, 1, why);
+    assert.match(out.stderr, message, why);
+  }
+});

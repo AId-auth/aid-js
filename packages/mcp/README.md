@@ -20,8 +20,8 @@ claude mcp add --transport http aid http://localhost:3333/mcp
 | Variable | Para qué |
 |---|---|
 | `AID_API_URL` | API de Aid (por defecto `http://localhost:3000`, la API mock de `aid-core`) |
-| `MCP_RESOURCE_URL` | La URL pública del MCP tal como se pega en Claude, con `/mcp` (por defecto `http://localhost:3333/mcp`). Tiene que ser **la misma** `MCP_RESOURCE_URL` de la API: es el `aud` de los tokens |
-| `AID_ISSUER` | El `iss` de los tokens, igual letra por letra al `AID_ISSUER` de la API. Por defecto `AID_API_URL`. De ahí salen también las claves (`/.well-known/jwks.json`) |
+| `MCP_RESOURCE_URL` | La URL pública del MCP tal como se pega en Claude, terminada en `/mcp` (por defecto `http://localhost:3333/mcp`). Tiene que ser **la misma** `MCP_RESOURCE_URL` de la API: es el `aud` de los tokens. Obligatoria en producción |
+| `AID_ISSUER` | El `iss` de los tokens, igual letra por letra al `AID_ISSUER` de la API. Por defecto `AID_API_URL`. De ahí salen también las claves (`/.well-known/jwks.json`). Obligatoria y con `https` en producción |
 | `PORT` | Puerto del MCP (por defecto 3333) |
 | `AID_DEV_NO_AUTH=1` | Solo en local: no pide token y llama a la API sin `Authorization` (la mock no revisa; la real con `AUTH_STUB=true` usa `agt_demo`). Con `NODE_ENV=production` el MCP no parte (el `Dockerfile` ya lo fija) |
 | `AID_DEV_ALLOW_LOCALHOST=1` | Solo en local: deja abrir tiendas en `localhost`, como la tienda demo. Sin esto se rechaza toda dirección interna |

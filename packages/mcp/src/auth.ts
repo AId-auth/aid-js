@@ -16,6 +16,15 @@ const RESOURCE = (process.env.MCP_RESOURCE_URL ?? 'http://localhost:3333/mcp').r
 const ISSUER = process.env.AID_ISSUER ?? AID_API_URL;
 const SCOPE = 'aid:agent';
 
+// En Railway un default de localhost no falla al partir: falla después, cuando nadie puede conectarse y no se ve por qué.
+if (process.env.NODE_ENV === 'production') {
+  for (const name of ['MCP_RESOURCE_URL', 'AID_ISSUER']) {
+    if (!process.env[name]) throw new Error(`Falta ${name}: en producción no hay valor por defecto y tiene que ser igual al de la API`);
+  }
+  if (new URL(ISSUER).protocol !== 'https:') throw new Error(`AID_ISSUER tiene que ser https en producción: ${ISSUER}`);
+  if (new URL(RESOURCE).pathname !== '/mcp') throw new Error(`MCP_RESOURCE_URL tiene que terminar en /mcp, que es donde atiende el MCP: ${RESOURCE}`);
+}
+
 export const protectedResourceMetadata: OAuthProtectedResourceMetadata = {
   resource: RESOURCE,
   authorization_servers: [ISSUER],
