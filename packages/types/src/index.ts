@@ -49,6 +49,10 @@ export const ERROR_STATUS = {
   payment_failed: 402,
   provider_unavailable: 503,
   idempotency_conflict: 409,
+  /** Demasiadas solicitudes: esperar y reintentar (header RateLimit-*). */
+  rate_limited: 429,
+  /** El body supera el tamaño permitido. */
+  payload_too_large: 413,
 } as const;
 export type ErrorCode = keyof typeof ERROR_STATUS;
 export const ERROR_CODES = Object.keys(ERROR_STATUS) as ErrorCode[];

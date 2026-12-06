@@ -1,6 +1,6 @@
 {
   "name": "@aid-auth/types",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Tipos y schemas zod del contrato de Aid: permisos con presupuesto para agentes de IA",
   "keywords": ["aid", "ai-agents", "agent-payments", "authorization", "types"],
   "homepage": "https://github.com/AId-auth/aid-js/tree/main/packages/types#readme",
