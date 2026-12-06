@@ -3,12 +3,12 @@ title: "Errores"
 description: "Todos los códigos, qué significan y qué hacer."
 ---
 
-Los errores llegan como `{ "error": { "code", "message" } }`, con el status HTTP de la tabla. En el SDK de JavaScript son un `AidError` con `code`, `status` y `providerCode`.
+Los errores llegan como `{ "error": { "code", "message" } }`, con el status HTTP de la tabla. En el SDK de JavaScript son un `AidError` con `code`, `status`, `providerCode` y `retryAfterSeconds`.
 
 | `code` | HTTP | Qué pasó | Qué hacer |
 |---|---|---|---|
 | `unauthorized` | 401 | Secret key inválida o falta | Revisa `AID_SECRET_KEY` |
-| `forbidden` | 403 | La operación no se puede en el estado del cargo (ej. devolver uno no cobrado) | No reintentes igual |
+| `forbidden` | 403 | La operación no se puede (ej. tu tienda no tiene habilitado ese modo de cobro) | No reintentes igual |
 | `not_found` | 404 | El cargo no existe o es de otra tienda | |
 | `validation_error` | 400 | Body inválido (monto no entero, `description` de más de 500, ...) | Corrige el request |
 | `grant_not_found` | 404 | El permiso no existe | Rechaza la compra |
@@ -23,6 +23,8 @@ Los errores llegan como `{ "error": { "code", "message" } }`, con el status HTTP
 | `provider_not_supported_by_merchant` | 402 | Tu tienda no acepta el medio de pago de la persona | Rechaza la compra |
 | `payment_failed` | 402 | El banco rechazó el cobro. Trae `provider_code` (ej. Transbank `-96`) | Rechaza la compra |
 | `provider_unavailable` | 503 | Aid o el banco no respondieron a tiempo | **No despaches.** El pedido queda pendiente: ver abajo |
+| `rate_limited` | 429 | Muchas llamadas seguidas. `/charges` y `/verify` aceptan 300 por minuto por secret key | Espera `retryAfterSeconds` (sale de `Retry-After`) y reintenta con el mismo `order_id` |
+| `payload_too_large` | 413 | El body es demasiado grande (por ejemplo, un `cart` enorme) | Achica el request |
 | `idempotency_conflict` | 409 | Repetiste un `order_id` con otro body | Usa un `order_id` nuevo por compra. **Salvo** si ese `order_id` quedó en `provider_unavailable`: ahí reintenta con el body original o espera el webhook, o puedes cobrar dos veces |
 
 ## `provider_unavailable`: no se sabe si se cobró
@@ -39,12 +41,16 @@ const charge = await aid.charges.create(pedido.params);
 if (charge.status === 'captured' && charge.amount === pedido.params.amount) await despachar(orderId);
 ```
 
-El SDK también lanza `provider_unavailable` si Aid no responde dentro de `timeoutMs`, si hay un error de red o si la respuesta no se entiende. El valor por defecto es 3 s: con `POST /charges` súbelo a 55 s, porque Aid puede esperar hasta 45 s al banco.
+El SDK también lanza `provider_unavailable` si Aid no responde dentro de `timeoutMs`, si hay un error de red o si la respuesta no se entiende. Espera hasta 55 s en `charges.create` y `charges.refund`, porque Aid puede esperar hasta 45 s al banco, y 3 s en lo demás. Si pasas `timeoutMs`, vale para todas las llamadas.
 
 ```ts
 try {
   await aid.charges.create(params);
 } catch (e) {
-  if (e instanceof AidError && e.code === 'payment_failed') console.log('Banco:', e.providerCode);
+  if (!(e instanceof AidError)) throw e;
+  if (e.code === 'payment_failed') console.log('Banco:', e.providerCode);
+  if (e.code === 'rate_limited') await esperar((e.retryAfterSeconds ?? 1) * 1000); // y reintenta igual
 }
 ```
+
+Una devolución que el banco no confirma también responde `provider_unavailable`, con un `refund_id`: ver [Devoluciones](/guias/devoluciones).

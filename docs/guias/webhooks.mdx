@@ -16,6 +16,11 @@ Aid hace `POST` a la `webhook_url` de tu tienda con un evento cuando un cargo ca
 | `charge.refunded` | Hubo una devolución, total o parcial (`refunded_amount`) |
 | `charge.expired` | Venció una reserva del modo A sin que la tienda avisara |
 
+Aid te entrega el **webhook secret** (`whsec_...`) al registrar tu tienda, junto con la secret key, y registra tu `webhook_url` (por ejemplo `https://mi-tienda.cl/api/aid/webhooks`). Cada request trae también `Aid-Event-Id`, igual al `id` del evento.
+
+## Reintentos
+Si tu endpoint no responde `2xx`, Aid reintenta a los 30 s, 1, 2, 4, 8, 16, 32, 64 y 128 minutos: hasta 10 intentos, unas 4 horas. Cada intento se firma de nuevo. **Un mismo evento puede llegar más de una vez**, aunque hayas respondido bien: aplica cada `id` una sola vez.
+
 ## Verificar la firma
 Cada request trae `Aid-Signature: t=<unix>,v1=<hex>`. `v1` es HMAC-SHA256 de `<t>.<body>` con tu **webhook secret**. Usa el body **crudo**, tal como llegó, no el JSON ya parseado. Rechaza si la firma no calza o si `t` tiene más de 5 minutos.
 
@@ -57,6 +62,6 @@ def aid_webhook():
 </CodeGroup>
 
 ## Buenas prácticas
-- **Idempotencia:** guarda el `id` del evento y no lo apliques dos veces.
+- **Idempotencia:** guarda el `id` del evento y no lo apliques dos veces. Pasa seguido, por los reintentos.
 - **Fail-closed:** no confíes en un evento sin firma válida. Compara `order_id` y `amount` con tu pedido antes de cambiarlo.
 - Responde `2xx` rápido y haz el trabajo pesado después.

@@ -1,0 +1,68 @@
+---
+title: "Devoluciones"
+description: "Devuelve todo o parte de una compra, sin devolver dos veces."
+---
+
+Con `POST /charges/{id}/refund` devuelves una compra completa (sin `amount`) o una parte. Sirve en los dos modos:
+- **Modo B (Aid cobra):** Aid devuelve la plata en el medio de pago de la persona.
+- **Modo A (tu tienda cobra):** Aid solo libera el presupuesto del permiso. La plata la devuelves tú en tu pasarela.
+
+Solo se devuelven cargos `captured` o `partially_refunded`. Cuando la devolución se hace, el cargo queda `refunded` o `partially_refunded` y llega el webhook `charge.refunded`.
+
+<CodeGroup>
+```ts TypeScript
+import { AidError } from '@aid-auth/node';
+
+// Una clave por devolución: si reintentas con la misma, Aid nunca devuelve dos veces.
+const idempotencyKey = `refund:${orderId}:1`;
+try {
+  const charge = await aid.charges.refund(chargeId, { amount: 10000, idempotencyKey }); // sin amount = total
+  console.log(charge.status, charge.refundedAmount); // 'partially_refunded', 10000
+} catch (e) {
+  if (!(e instanceof AidError)) throw e;
+  if (e.code === 'provider_unavailable') {
+    // El banco no confirmó: la devolución quedó en revisión. Reintenta más tarde con la MISMA clave.
+  }
+}
+```
+
+```bash curl
+curl -X POST "$AID_API_URL/charges/ch_Xk2pQ9/refund" \
+  -H "Authorization: Bearer $AID_SECRET_KEY" \
+  -H "Idempotency-Key: refund:ord_8f2c1a:1" \
+  -H "Content-Type: application/json" \
+  -d '{ "amount": 10000 }'
+```
+
+```python Python
+import os, requests
+
+r = requests.post(
+    f"{os.environ['AID_API_URL']}/charges/{charge_id}/refund",
+    headers={"Authorization": f"Bearer {os.environ['AID_SECRET_KEY']}", "Idempotency-Key": f"refund:{order_id}:1"},
+    json={"amount": 10000},  # sin amount = total
+    timeout=55,  # Aid puede esperar al banco
+)
+```
+</CodeGroup>
+
+## Qué puede responder
+
+| Respuesta | Qué pasó | Qué hacer |
+|---|---|---|
+| `200` con el cargo | Se devolvió | Listo. También llega `charge.refunded` |
+| `400 validation_error` con `refundable` | Pediste más de lo que queda por devolver | Pide como máximo `refundable` |
+| `400 validation_error` en Payku | Payku solo acepta devolución total | Devuelve sin `amount` |
+| `402 payment_failed` | El banco rechazó la devolución | No se devolvió nada: revisa el caso |
+| `400 validation_error` con `status` | El cargo no está cobrado (por ejemplo `reserved` o `failed`) | No hay nada que devolver |
+| `409 idempotency_conflict` | Usaste la misma `Idempotency-Key` para otra devolución (otro monto) | Usa una clave nueva por devolución |
+| `503 provider_unavailable` con `refund_id` | El banco no confirmó a tiempo | Ver abajo |
+
+## Si el banco no confirma
+Aid deja la devolución **en revisión** y retiene ese monto, para que no se pueda devolver dos veces. Puedes:
+- **Reintentar con la misma `Idempotency-Key`:** Aid responde la misma devolución, ya sea hecha, rechazada o todavía en revisión.
+- **Esperar el webhook** `charge.refunded`.
+
+<Warning>
+No reintentes con **otra** clave: sería una devolución nueva. Sin `Idempotency-Key`, un reintento después de un timeout podría devolver dos veces.
+</Warning>

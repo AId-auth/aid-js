@@ -30,11 +30,15 @@ La conexión usa OAuth: Aid es quien te identifica. Entras con tu passkey y apru
 
 <Tabs>
   <Tab title="claude.ai o Claude Desktop">
-    Configuración → Conectores → Agregar conector personalizado, y pega la URL del MCP de Aid, que termina en `/mcp` (por ejemplo `https://mcp.ejemplo.cl/mcp`; la real se publica al desplegar).
+    Configuración → Conectores → Agregar conector personalizado, y pega la URL del MCP de Aid:
+
+    ```text
+    https://mcp-production-d7b90720.up.railway.app/mcp
+    ```
   </Tab>
   <Tab title="Claude Code">
     ```bash
-    claude mcp add --transport http aid https://mcp.ejemplo.cl/mcp   # la URL del MCP, termina en /mcp
+    claude mcp add --transport http aid https://mcp-production-d7b90720.up.railway.app/mcp
     ```
     Después, en Claude Code, `/mcp` → `aid` → Authenticate.
   </Tab>
