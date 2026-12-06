@@ -22,7 +22,7 @@ Le pide a la persona, en su teléfono, permiso para gastar hasta un monto durant
 
 ## `get_permission_status`
 
-Si la persona aprobó y cuánto queda.
+Si la persona aprobó y cuánto queda. Si la solicitud sigue `pending`, espera hasta 25 segundos y contesta apenas la persona responde. Si se acaba la espera, el agente vuelve a llamarla.
 
 | Campo | Tipo | |
 |---|---|---|

@@ -30,7 +30,8 @@ globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     return jwksFailure ? jwksFailure() : Response.json({ keys: [jwk] });
   }
   apiCalls.push({ path: pathname, authorization: new Headers(init?.headers).get('authorization') });
-  return Response.json({ id: 'greq_1', status: 'pending', grant_id: null });
+  // denied y no pending: con pending la tool espera a que la persona responda y haría más llamadas.
+  return Response.json({ id: 'greq_1', status: 'denied', grant_id: null });
 }) as typeof fetch;
 
 const { httpServer } = await import('../src/index.ts');
@@ -163,7 +164,7 @@ test('token bueno: la tool corre y el mismo token va a la API, sin volver al mod
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('access-control-allow-origin'), '*', 'el navegador deja leer la respuesta');
   const body = await res.text();
-  assert.match(body, /pending/);
+  assert.match(body, /denied/);
   assert.ok(!body.includes(token));
   assert.deepEqual(apiCalls, [{ path: '/agent/grant-requests/greq_1', authorization: `Bearer ${token}` }]);
 });

@@ -138,13 +138,28 @@ test('request_permission: pasa los minutos a segundos y la tienda a su dominio',
 
 test('get_permission_status: el saldo sale del grant, que la persona pudo bajar al aprobar', async () => {
   fakeApi({ 'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'pending', grant_id: null }] });
-  assert.deepEqual(await getPermissionStatus('greq_1'), { status: 'pending' });
+  assert.deepEqual(await getPermissionStatus('greq_1', undefined, { waitMs: 0 }), { status: 'pending' });
 
   fakeApi({
     'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'approved', grant_id: 'gr_1' }],
     'GET /agent/grants/gr_1': [200, { id: 'gr_1', remaining: 30000 }],
   });
   assert.deepEqual(await getPermissionStatus('greq_1'), { status: 'approved', grant_id: 'gr_1', remaining: 30000 });
+});
+
+test('get_permission_status: si sigue pending espera y contesta apenas la persona aprueba', async () => {
+  let checks = 0;
+  globalThis.fetch = (async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path === '/agent/grants/gr_1') return Response.json({ id: 'gr_1', remaining: 30000 });
+    return Response.json({ id: 'greq_1', status: ++checks < 3 ? 'pending' : 'approved', grant_id: checks < 3 ? null : 'gr_1' });
+  }) as typeof fetch;
+  assert.deepEqual(await getPermissionStatus('greq_1', undefined, { waitMs: 1000, pollMs: 10 }), { status: 'approved', grant_id: 'gr_1', remaining: 30000 });
+  assert.equal(checks, 3);
+
+  // Si se acaba la espera, contesta pending y el agente vuelve a llamar.
+  checks = -100;
+  assert.deepEqual(await getPermissionStatus('greq_1', undefined, { waitMs: 50, pollMs: 10 }), { status: 'pending' });
 });
 
 test('los errores de Aid llegan con su código, y sin JSON como aid_unavailable', async () => {
@@ -165,7 +180,7 @@ test('request_permission rechaza una tienda sin dominio, que dejaría el permiso
 
 test('las llamadas a Aid no siguen redirecciones: el token de Claude no sale de la API', async () => {
   const calls = fakeApi({ 'GET /agent/grant-requests/greq_1': [200, { id: 'greq_1', status: 'pending', grant_id: null }] });
-  await getPermissionStatus('greq_1', 'tok_de_claude');
+  await getPermissionStatus('greq_1', 'tok_de_claude', { waitMs: 0 });
   assert.equal(calls[0].headers.authorization, 'Bearer tok_de_claude');
   assert.equal(calls[0].redirect, 'error');
 });

@@ -19,8 +19,8 @@ function buildServer(accessToken: string | undefined) {
     instructions:
       'Cuando la persona te encargue una compra, pídele permiso con request_permission ANTES de buscar productos, ' +
       'con el presupuesto que ella te dio; si no te dio uno, pregúntaselo y no inventes un monto. Pide un plazo que alcance ' +
-      'para buscar y comprar, por ejemplo 60 minutos, salvo que la persona diga otro. Mientras get_permission_status diga ' +
-      'pending, espera unos segundos entre consultas. Cuando diga approved, busca con browse_store. Antes de pagar, pregúntale ' +
+      'para buscar y comprar, por ejemplo 60 minutos, salvo que la persona diga otro. get_permission_status espera hasta ' +
+      '25 segundos a que la persona responda: si sigue pending, vuelve a llamarla. Cuando diga approved, busca con browse_store. Antes de pagar, pregúntale ' +
       'si retira o quiere envío, con el precio de cada opción de delivery_options, y su nombre, correo y, si es envío, su dirección. ' +
       'Después compra con pay_at_store dentro de remaining (lo aprobado, que puede ser menos de lo que pediste), con el envío ' +
       'incluido, sin pedirle otra confirmación. Si nada cabe en remaining, cuéntale a la persona y que ella decida: nunca pidas ' +
@@ -75,12 +75,13 @@ function buildServer(accessToken: string | undefined) {
 
   server.registerTool('get_permission_status', {
     title: 'Ver si la persona aprobó',
-    description: 'Dice si la persona aprobó (approved), rechazó (denied), todavía no responde (pending) o dejó vencer la solicitud (expired), y cuánto queda para gastar (remaining).',
+    description: 'Dice si la persona aprobó (approved), rechazó (denied), todavía no responde (pending) o dejó vencer la solicitud (expired), y cuánto queda para gastar (remaining). ' +
+      'Si está pending, espera hasta 25 segundos y contesta apenas la persona responda; si sigue pending, vuelve a llamarla.',
     inputSchema: { request_id: z.string().describe('El request_id que devolvió request_permission') },
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ request_id }) => {
+  }, async ({ request_id }, extra) => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await getPermissionStatus(request_id, accessToken)) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(await getPermissionStatus(request_id, accessToken, { signal: extra.signal })) }] };
     } catch (err) {
       return aidError(err);
     }

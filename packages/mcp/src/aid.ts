@@ -1,4 +1,5 @@
 // Llamadas del MCP a la API de Aid (endpoints /agent/* de kb/specs/contrato.md).
+import { setTimeout as sleep } from 'node:timers/promises';
 import { assertPublicUrl, readJson, USER_AGENT } from './catalog.ts';
 
 export const AID_API_URL = (process.env.AID_API_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
@@ -52,8 +53,18 @@ export async function requestPermission(input: { description: string; max_amount
   return { request_id: request.id, status: request.status, message: 'Le pedí permiso a la persona en su teléfono.' };
 }
 
-export async function getPermissionStatus(requestId: string, accessToken?: string) {
-  const request = await callAidApi(accessToken, 'GET', `/agent/grant-requests/${encodeURIComponent(requestId)}`);
+/**
+ * Si la solicitud sigue pending, espera hasta `waitMs` revisando cada `pollMs` y contesta apenas la persona responde.
+ * Cada "pending" le cuesta a Claude una vuelta completa de pensar: esperar acá le avisa en segundos.
+ */
+export async function getPermissionStatus(requestId: string, accessToken?: string, { waitMs = 25_000, pollMs = 2_000, signal }: { waitMs?: number; pollMs?: number; signal?: AbortSignal } = {}) {
+  const path = `/agent/grant-requests/${encodeURIComponent(requestId)}`;
+  const deadline = Date.now() + waitMs;
+  let request = await callAidApi(accessToken, 'GET', path);
+  while (request.status === 'pending' && Date.now() + pollMs <= deadline) {
+    await sleep(pollMs, undefined, { signal });
+    request = await callAidApi(accessToken, 'GET', path);
+  }
   if (!request.grant_id) return { status: request.status };
   // La persona pudo bajar el monto al aprobar: el saldo real sale del grant, no de lo que pidió el agente.
   const grant = await callAidApi(accessToken, 'GET', `/agent/grants/${encodeURIComponent(request.grant_id)}`);
