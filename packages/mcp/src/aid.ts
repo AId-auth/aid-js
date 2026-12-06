@@ -19,6 +19,8 @@ async function callAidApi(accessToken: string | undefined, method: 'GET' | 'POST
     method,
     headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    // Sin redirecciones, como el checkout: el token de Claude no puede terminar en otra dirección.
+    redirect: 'error',
     signal: AbortSignal.timeout(AID_TIMEOUT_MS),
   });
   const data = await readJson(res).catch(() => null);
