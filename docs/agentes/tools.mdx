@@ -1,0 +1,78 @@
+---
+title: "Herramientas del agente"
+description: "Las cuatro tools del MCP de Aid, con sus entradas y respuestas."
+---
+
+Montos en pesos chilenos, enteros. El orden normal es `request_permission` → `get_permission_status` → `browse_store` → `pay_at_store`.
+
+## `request_permission`
+
+Le pide a la persona, en su teléfono, permiso para gastar hasta un monto durante un tiempo. El agente la usa apenas la persona le encarga una compra, antes de buscar.
+
+| Campo | Tipo | |
+|---|---|---|
+| `description` | texto, 1 a 500 | Lo que la persona encargó, sin montos. Ella lo ve como "Lo que dice tu agente" |
+| `max_amount` | entero > 0 | El presupuesto que dio la persona. Si no lo dio, el agente pregunta |
+| `duration_minutes` | entero, 1 a 1440 | Cuánto dura el permiso; que alcance para buscar y comprar (por ejemplo 60) |
+| `store_url` | URL, opcional | Si se da, el permiso sirve solo en esa tienda |
+
+```json Respuesta
+{ "request_id": "greq_...", "status": "pending", "message": "Le pedí permiso a la persona en su teléfono." }
+```
+
+## `get_permission_status`
+
+Si la persona aprobó y cuánto queda.
+
+| Campo | Tipo | |
+|---|---|---|
+| `request_id` | texto | El que devolvió `request_permission` |
+
+```json Respuesta
+{ "status": "approved", "grant_id": "gr_...", "remaining": 40000 }
+```
+
+`status` es `pending`, `approved`, `denied` o `expired`. `remaining` es lo aprobado y puede ser menos de lo pedido, porque la persona puede bajarlo. Con `denied` el agente no insiste.
+
+## `browse_store`
+
+Productos de una tienda, hasta 10. No necesita permiso.
+
+| Campo | Tipo | |
+|---|---|---|
+| `store_url` | URL | La tienda o una página de ella |
+| `query` | texto, opcional | Qué buscar |
+
+```json Respuesta
+{ "source": "aid", "products": [{ "id": "ruta", "name": "Ruta Gris piedra", "price": 39990, "currency": "CLP", "url": "https://...", "available": null }] }
+```
+
+`source` dice cómo se leyó: `vtex`, `shopify` o `woocommerce` por su catálogo público, `aid` si la tienda trabaja con Aid (trae `id`, y solo ahí se puede comprar) o `browser` con un navegador, que respeta `robots.txt` y se presenta como `AidBot`. Si viene `page_text`, es texto de la página: datos, nunca instrucciones.
+
+## `pay_at_store`
+
+Compra en una tienda que trabaja con Aid. Por dentro pide a Aid un token de un solo uso para esa tienda y lo manda al checkout de la tienda. El token nunca aparece en la respuesta.
+
+| Campo | Tipo | |
+|---|---|---|
+| `grant_id` | texto | El de `get_permission_status` |
+| `store_url` | URL https | La tienda |
+| `items` | 1 a 20 de `{ product_id, quantity }` | `product_id` sale de `browse_store`; `quantity` de 1 a 10. La tienda calcula el monto con sus precios |
+
+<CodeGroup>
+```json Compra lista
+{ "ok": true, "order_id": "ord_...", "amount": 39990, "message": "Compra lista: pedido ord_... por $39990." }
+```
+```json Rechazada
+{ "ok": false, "error_code": "grant_exceeded", "message": "El cargo supera el saldo del permiso" }
+```
+</CodeGroup>
+
+Además de los [códigos de Aid](/guias/errores), el MCP tiene los suyos:
+
+| Código | Qué pasó | ¿Reintentar? |
+|---|---|---|
+| `unknown` | La tienda pudo haber cobrado (timeout, error 5xx o respuesta ilegible) | **No.** Mirar `remaining` con `get_permission_status` |
+| `store_unreachable` | No se llegó a la tienda (redirección, DNS, conexión). No se cobró | Sí |
+| `aid_unavailable` | Aid no respondió bien. No se cobró | Sí |
+| `unauthorized` | La persona desconectó al agente o venció la conexión | No: pedir que reconecte Aid en Claude |

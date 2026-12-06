@@ -14,6 +14,10 @@
         "pages": ["index", "quickstart"]
       },
       {
+        "group": "Agentes",
+        "pages": ["agentes/conectar", "agentes/tools"]
+      },
+      {
         "group": "Guías",
         "pages": ["guias/errores", "guias/webhooks", "guias/modo-a", "guias/probar"]
       },
