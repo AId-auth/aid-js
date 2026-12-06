@@ -1,0 +1,139 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+
+// Sin red: la API de Aid (JWKS y /agent/*) es un fetch falso. El MCP corre de verdad en un puerto libre de localhost.
+const ISSUER = 'http://aid.test';
+const RESOURCE = 'http://localhost:3333/mcp';
+Object.assign(process.env, { AID_API_URL: ISSUER, MCP_RESOURCE_URL: RESOURCE, PORT: '0' });
+delete process.env.AID_ISSUER;
+delete process.env.AID_DEV_NO_AUTH;
+
+const { privateKey, publicKey } = await generateKeyPair('ES256');
+const other = await generateKeyPair('ES256');
+const jwk = { ...(await exportJWK(publicKey)), kid: 'key_test', alg: 'ES256', use: 'sig' };
+
+let jwksUp = true;
+const apiCalls: { path: string; authorization: string | null }[] = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+  const { origin, pathname } = new URL(String(url));
+  if (origin !== ISSUER) return realFetch(url, init);
+  if (pathname === '/.well-known/jwks.json') return jwksUp ? Response.json({ keys: [jwk] }) : new Response('caída', { status: 502 });
+  apiCalls.push({ path: pathname, authorization: new Headers(init?.headers).get('authorization') });
+  return Response.json({ id: 'greq_1', status: 'pending', grant_id: null });
+}) as typeof fetch;
+
+const { httpServer } = await import('../src/index.ts');
+if (!httpServer.listening) await once(httpServer, 'listening');
+const mcp = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
+after(() => {
+  httpServer.closeAllConnections();
+  httpServer.close();
+});
+
+// Un access token como los que emite la API (issueAccessToken en aid-core), con lo que cada test quiera romper.
+function mint(o: { iss?: string; aud?: string; typ?: string; exp?: number | string; key?: CryptoKey | Uint8Array; alg?: string } = {}) {
+  return new SignJWT({ agent_id: 'agt_1', client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', scope: 'aid:agent' })
+    .setProtectedHeader({ alg: o.alg ?? 'ES256', typ: o.typ ?? 'at+jwt', kid: 'key_test' })
+    .setIssuer(o.iss ?? ISSUER)
+    .setSubject('usr_1')
+    .setAudience(o.aud ?? RESOURCE)
+    .setIssuedAt()
+    .setExpirationTime(o.exp ?? '15m')
+    .sign(o.key ?? privateKey);
+}
+
+const callTool = (token?: string) =>
+  realFetch(`${mcp}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token && { authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_permission_status', arguments: { request_id: 'greq_1' } } }),
+  });
+
+const METADATA_URL = 'http://localhost:3333/.well-known/oauth-protected-resource/mcp';
+
+// Va primero: después jose guarda las claves en caché y ya no las vuelve a pedir.
+test('si no se pueden leer las claves de Aid responde 503, no 401 (un 401 haría reconectarse a la persona)', async () => {
+  jwksUp = false;
+  try {
+    assert.equal((await callTool(await mint())).status, 503);
+  } finally {
+    jwksUp = true;
+  }
+});
+
+test('la metadata del recurso protegido (RFC 9728) está en la ruta con /mcp y en la raíz', async () => {
+  for (const path of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
+    const res = await realFetch(`${mcp}${path}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      resource: RESOURCE,
+      authorization_servers: [ISSUER],
+      scopes_supported: ['aid:agent'],
+      bearer_methods_supported: ['header'],
+    });
+  }
+});
+
+test('sin token: 401 con la dirección de la metadata, para que Claude parta el flujo OAuth', async () => {
+  const res = await callTool();
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="aid:agent"`);
+  assert.equal(apiCalls.length, 0);
+});
+
+test('token malo: 401 invalid_token y no se llama a la API', async () => {
+  const bad = {
+    'otra audiencia': await mint({ aud: 'https://otro-mcp.example/mcp' }),
+    'otro emisor': await mint({ iss: 'https://otro.example' }),
+    'token de compra (aid+jwt)': await mint({ typ: 'aid+jwt' }),
+    'algoritmo fuera de la lista': await mint({ alg: 'HS256', key: new TextEncoder().encode('un-secreto-de-al-menos-32-bytes!!') }),
+    'firmado con otra clave': await mint({ key: other.privateKey }),
+    vencido: await mint({ exp: Math.floor(Date.now() / 1000) - 60 }),
+    'no es un JWT': 'hola',
+  };
+  for (const [why, token] of Object.entries(bad)) {
+    const res = await callTool(token);
+    assert.equal(res.status, 401, why);
+    assert.equal(res.headers.get('www-authenticate'), `Bearer error="invalid_token", resource_metadata="${METADATA_URL}", scope="aid:agent"`, why);
+  }
+  assert.equal(apiCalls.length, 0);
+});
+
+test('token bueno: la tool corre y el mismo token va a la API, sin volver al modelo', async () => {
+  const token = await mint();
+  apiCalls.length = 0;
+  const res = await callTool(token);
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.match(body, /pending/);
+  assert.ok(!body.includes(token));
+  assert.deepEqual(apiCalls, [{ path: '/agent/grant-requests/greq_1', authorization: `Bearer ${token}` }]);
+});
+
+test('con AID_DEV_NO_AUTH=1 pasa sin token y no manda Authorization a la API', async () => {
+  process.env.AID_DEV_NO_AUTH = '1';
+  try {
+    apiCalls.length = 0;
+    const res = await callTool();
+    assert.equal(res.status, 200);
+    assert.deepEqual(apiCalls, [{ path: '/agent/grant-requests/greq_1', authorization: null }]);
+  } finally {
+    delete process.env.AID_DEV_NO_AUTH;
+  }
+});
+
+test('con NODE_ENV=production y AID_DEV_NO_AUTH=1 el MCP no parte', () => {
+  const out = spawnSync(process.execPath, ['src/index.ts'], {
+    cwd: new URL('..', import.meta.url),
+    env: { ...process.env, NODE_ENV: 'production', AID_DEV_NO_AUTH: '1', PORT: '0' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /AID_DEV_NO_AUTH=1 no se puede usar con NODE_ENV=production/);
+});

@@ -190,6 +190,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
+      jose:
+        specifier: ^6.2.19
+        version: 6.2.19
       playwright:
         specifier: ^1.65.2
         version: 1.65.2

@@ -1,0 +1,53 @@
+// OAuth del MCP (kb/specs/contrato.md, "Conexión del MCP con OAuth"). Aid es el servidor de autorización: le da el token
+// a Claude, y el MCP lo verifica con las claves públicas de Aid igual que la API (currentAgent en aid-core).
+import type { OAuthProtectedResourceMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
+import { AID_API_URL } from './aid.ts';
+
+// Se lee en cada request, como AID_DEV_ALLOW_LOCALHOST.
+export const devNoAuth = () => process.env.AID_DEV_NO_AUTH === '1';
+if (devNoAuth() && process.env.NODE_ENV === 'production') {
+  throw new Error('AID_DEV_NO_AUTH=1 no se puede usar con NODE_ENV=production: cualquiera podría usar el MCP');
+}
+
+// La URL del MCP tal como se pega en Claude. Es el aud del token: tiene que ser la misma MCP_RESOURCE_URL de la API.
+const RESOURCE = (process.env.MCP_RESOURCE_URL ?? 'http://localhost:3333/mcp').replace(/\/+$/, '');
+// El iss del token: el AID_ISSUER de la API, letra por letra.
+const ISSUER = process.env.AID_ISSUER ?? AID_API_URL;
+const SCOPE = 'aid:agent';
+
+export const metadata: OAuthProtectedResourceMetadata = {
+  resource: RESOURCE,
+  authorization_servers: [ISSUER],
+  scopes_supported: [SCOPE],
+  bearer_methods_supported: ['header'],
+};
+// RFC 9728: la metadata de https://x/mcp vive en /.well-known/oauth-protected-resource/mcp. La raíz queda para clientes viejos.
+export const METADATA_PATHS = ['/.well-known/oauth-protected-resource', `/.well-known/oauth-protected-resource${new URL(RESOURCE).pathname}`];
+const METADATA_URL = new URL(METADATA_PATHS[1], RESOURCE).href;
+
+// jose guarda las claves 10 minutos y las vuelve a pedir si llega un kid que no conoce.
+const jwks = createRemoteJWKSet(new URL('/.well-known/jwks.json', ISSUER));
+
+type AuthResult = { token: string } | { status: number; headers: Record<string, string> };
+
+/** El token si sirve. Si no, la respuesta que le dice a Claude dónde conectarse (401) para que parta el flujo OAuth solo. */
+export async function authenticate(authorization: string | undefined): Promise<AuthResult> {
+  const challenge = (error?: string) => ({
+    status: 401,
+    headers: { 'www-authenticate': `Bearer ${error ? `error="${error}", ` : ''}resource_metadata="${METADATA_URL}", scope="${SCOPE}"` },
+  });
+  const token = authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) return challenge();
+  try {
+    await jwtVerify(token, jwks, { algorithms: ['ES256'], typ: 'at+jwt', issuer: ISSUER, audience: RESOURCE, requiredClaims: ['sub', 'exp'] });
+    return { token };
+  } catch (err) {
+    // Sin las claves de Aid no se sabe si el token sirve. Un 401 haría que la persona se reconecte por nada.
+    if (!(err instanceof errors.JOSEError) || ['ERR_JOSE_GENERIC', 'ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID'].includes(err.code)) {
+      console.error('mcp: no pude leer las claves de Aid', (err as Error).message);
+      return { status: 503, headers: { 'retry-after': '5' } };
+    }
+    return challenge('invalid_token');
+  }
+}
