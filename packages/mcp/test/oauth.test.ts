@@ -43,8 +43,9 @@ after(() => {
 });
 
 // Un access token como los que emite la API (issueAccessToken en aid-core), con lo que cada test quiera romper.
-function mint(o: { iss?: string; aud?: string; typ?: string; exp?: number | string; key?: CryptoKey | Uint8Array; alg?: string } = {}) {
-  return new SignJWT({ agent_id: 'agt_1', client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', scope: 'aid:agent' })
+// claims reemplaza los del payload; con undefined el claim no va.
+function mint(o: { iss?: string; aud?: string; typ?: string; exp?: number | string; key?: CryptoKey | Uint8Array; alg?: string; claims?: Record<string, unknown> } = {}) {
+  return new SignJWT({ agent_id: 'agt_1', client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata', scope: 'aid:agent', jti: 'at_1', ...o.claims })
     .setProtectedHeader({ alg: o.alg ?? 'ES256', typ: o.typ ?? 'at+jwt', kid: 'key_test' })
     .setIssuer(o.iss ?? ISSUER)
     .setSubject('usr_1')
@@ -119,6 +120,9 @@ test('token malo: 401 invalid_token y no se llama a la API', async () => {
     'algoritmo fuera de la lista': await mint({ alg: 'HS256', key: new TextEncoder().encode('un-secreto-de-al-menos-32-bytes!!') }),
     'firmado con otra clave': await mint({ key: otherKeyPair.privateKey }),
     vencido: await mint({ exp: Math.floor(Date.now() / 1000) - 60 }),
+    'sin jti': await mint({ claims: { jti: undefined } }),
+    'sin agent_id': await mint({ claims: { agent_id: undefined } }),
+    'client_id que no es texto': await mint({ claims: { client_id: 123 } }),
     'no es un JWT': 'hola',
   };
   for (const [why, token] of Object.entries(invalidTokens)) {
@@ -127,6 +131,13 @@ test('token malo: 401 invalid_token y no se llama a la API', async () => {
     assert.equal(res.headers.get('www-authenticate'), `Bearer error="invalid_token", resource_metadata="${METADATA_URL}", scope="aid:agent"`, why);
   }
   assert.equal(apiCalls.length, 0);
+});
+
+test('scope: aid:agent junto a otros pasa; sin aid:agent, 403 insufficient_scope', async () => {
+  assert.equal((await callTool(await mint({ claims: { scope: 'aid:agent offline_access' } }))).status, 200);
+  const res = await callTool(await mint({ claims: { scope: 'offline_access' } }));
+  assert.equal(res.status, 403);
+  assert.equal(res.headers.get('www-authenticate'), `Bearer error="insufficient_scope", resource_metadata="${METADATA_URL}", scope="aid:agent"`);
 });
 
 test('token bueno: la tool corre y el mismo token va a la API, sin volver al modelo', async () => {

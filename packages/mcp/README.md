@@ -31,7 +31,7 @@ Aid es el servidor de autorización (kb/specs/contrato.md, "Conexión del MCP co
 
 1. Claude llama a `/mcp` sin token y recibe `401` con `WWW-Authenticate: Bearer resource_metadata="<MCP>/.well-known/oauth-protected-resource/mcp", scope="aid:agent"`.
 2. Lee esa metadata (RFC 9728), ve que el servidor de autorización es `AID_ISSUER` y hace el flujo OAuth con la API: la persona entra con su passkey en la app y aprueba en `/conectar`.
-3. Cada llamada a `/mcp` trae `Authorization: Bearer <token>`. El MCP lo verifica (ES256 con el JWKS de Aid, `typ` `at+jwt`, `iss`, `aud` = `MCP_RESOURCE_URL` y `exp`) y manda **el mismo token** a `/agent/*`, donde la API saca quién es el agente. Token malo o vencido: `401` con `error="invalid_token"` y Claude lo renueva solo. Si no se pueden leer las claves de Aid: `503`.
+3. Cada llamada a `/mcp` trae `Authorization: Bearer <token>`. El MCP lo verifica igual que la API (ES256 con el JWKS de Aid, `typ` `at+jwt`, `iss`, `aud` = `MCP_RESOURCE_URL`, `exp`, `sub`, `jti`, `agent_id` y `client_id`; además el scope `aid:agent`, si falta responde `403 insufficient_scope`) y manda **el mismo token** a `/agent/*`, donde la API saca quién es el agente. Token malo o vencido: `401` con `error="invalid_token"` y Claude lo renueva solo. Si no se pueden leer las claves de Aid: `503`.
 
 Para agregarlo:
 - claude.ai o Claude Desktop: Configuración → Conectores → Agregar conector personalizado → la URL de `MCP_RESOURCE_URL`.

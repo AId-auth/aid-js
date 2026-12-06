@@ -66,7 +66,11 @@ export async function authenticate(authorization: string | undefined): Promise<A
     // jose guarda las claves 10 minutos. Si llega un kid que no conoce (Aid rotó la clave), las vuelve a pedir como mucho
     // cada 5 s y no cada 30 s (su default): menos rato rechazando tokens buenos y pidiéndole a la persona que se reconecte.
     jwks ??= createRemoteJWKSet(new URL(JWKS_URL), { cooldownDuration: 5000 });
-    await jwtVerify(token, jwks, { algorithms: ['ES256'], typ: 'at+jwt', issuer: ISSUER, audience: RESOURCE, requiredClaims: ['sub', 'exp'] });
+    const { payload } = await jwtVerify(token, jwks, { algorithms: ['ES256'], typ: 'at+jwt', issuer: ISSUER, audience: RESOURCE, requiredClaims: ['sub', 'jti', 'exp'] });
+    // Lo mismo que exige verifyAccessToken en la API: si ella lo va a rechazar, mejor un 401 acá que un error a mitad de la tool.
+    if (typeof payload.agent_id !== 'string' || typeof payload.client_id !== 'string') return challenge('invalid_token');
+    // La API siempre emite aid:agent (routes/oauth.ts en aid-core). Sin él, RFC 6750 pide 403 insufficient_scope.
+    if (!String(payload.scope ?? '').split(' ').includes(SCOPE)) return { ...challenge('insufficient_scope'), status: 403 };
     return { accessToken: token };
   } catch (err) {
     // Sin las claves de Aid no se sabe si el token sirve. Un 401 haría que la persona se reconecte por nada.
