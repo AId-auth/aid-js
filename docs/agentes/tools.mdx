@@ -29,10 +29,12 @@ Si la persona aprobó y cuánto queda. Si la solicitud sigue `pending`, espera h
 | `request_id` | texto | El que devolvió `request_permission` |
 
 ```json Respuesta
-{ "status": "approved", "grant_id": "gr_...", "remaining": 40000 }
+{ "status": "approved", "grant_id": "gr_...", "remaining": 40000, "buyer_on_file": { "name": true, "email": true, "address": false } }
 ```
 
 `status` es `pending`, `approved`, `denied` o `expired`. `remaining` es lo que queda por gastar: parte en lo aprobado (que puede ser menos de lo pedido, porque la persona puede bajarlo) y baja con cada compra. Con `denied` el agente no insiste.
+
+`buyer_on_file` viene solo con `approved` y dice qué guardó la persona en Aid, en "Tus datos": nombre, correo y dirección de despacho. Son solo `true` o `false`, nunca los datos. Con eso el agente pregunta solo "¿retiro o envío?" y pide lo que falte. Si Aid no responde esa parte, el campo no viene y el estado del permiso llega igual.
 
 ## `browse_store`
 
@@ -65,11 +67,11 @@ Compra en una tienda que trabaja con Aid. Por dentro pide a Aid un token de un s
 | `store_url` | URL https | La tienda. En local, con `AID_DEV_ALLOW_LOCALHOST=1`, también http hacia `localhost` |
 | `items` | 1 a 20 de `{ product_id, quantity }` | `product_id` sale de `browse_store`; `quantity` de 1 a 10. La tienda calcula el monto con sus precios |
 | `delivery` | `pickup` o `shipping` | El `id` que eligió la persona entre las `delivery_options`. La tienda suma el envío al monto |
-| `address` | texto, hasta 200, opcional | Dirección de despacho, obligatoria con `shipping`. La da la persona |
-| `buyer_name` | texto, 1 a 80 | Nombre de la persona. Si el agente no lo sabe, pregunta |
-| `buyer_email` | correo, hasta 120 | Correo de la persona. Si el agente no lo sabe, pregunta |
+| `address` | texto, hasta 200, opcional | Dirección de despacho con `shipping`. Sin ella va la guardada en Aid. Se manda solo si la persona pidió otra para esta compra |
+| `buyer_name` | texto, 1 a 80, opcional | Nombre de la persona. Sin él va el guardado en Aid |
+| `buyer_email` | correo, hasta 120, opcional | Correo de la persona. Sin él va el guardado en Aid |
 
-Al checkout de la tienda llega `{ items, delivery: { option, address? }, buyer: { name, email } }`.
+Al checkout de la tienda llega `{ items, delivery: { option, address? }, buyer: { name, email } }`. Lo que el agente no manda, el MCP lo pide a Aid (`GET /agent/grants/:id/buyer`) y lo pasa directo a la tienda. Lo que manda el agente gana. El agente nunca ve el correo ni la dirección guardados: si se usó la dirección guardada, `message` dice "Envío a la dirección guardada en Aid" y a lo más lo que va después de la última coma, por ejemplo "(…, Macul)".
 
 <CodeGroup>
 ```json Compra lista
@@ -90,7 +92,7 @@ Además de los [códigos de Aid](/guias/errores), el MCP tiene los suyos:
 | `store_unreachable` | No se llegó a la tienda: redirección, DNS, conexión rechazada o certificado TLS. No se cobró | Sí |
 | `aid_unavailable` | Aid respondió sin JSON, con un error sin código o con un token inválido. No se cobró | Sí |
 | `wrong_merchant` | Aid entregó un token para otra tienda; el MCP no lo manda. No se cobró | No: revisar `store_url` |
-| `validation_error` | `store_url` no es https o apunta a una dirección interna, o falta `address` con `shipping`. No se cobró | No: corregir `store_url` o pedirle la dirección a la persona |
+| `validation_error` | `store_url` no es https o apunta a una dirección interna, o falta nombre, correo o (con `shipping`) dirección y Aid tampoco los tiene. No se cobró | No: corregir `store_url`, o pedirle el dato a la persona o que lo guarde en la app de Aid, en "Tus datos" |
 | `unauthorized` | La persona desconectó al agente o venció la conexión | No: pedir que reconecte Aid en Claude |
 
 Si Aid no contesta (timeout o conexión rechazada al pedir el token), la tool responde un error sin `error_code` que empieza con "No pude hablar con Aid". No se cobró: se puede reintentar.
