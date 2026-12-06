@@ -1,0 +1,38 @@
+# @aid-auth/node
+
+SDK de Aid para tiendas. Cobra compras que hace un agente de IA con el permiso de la persona, sin manejar tarjetas.
+
+```ts
+import { Aid, AidError } from '@aid-auth/node';
+
+const aid = new Aid(); // usa AID_SECRET_KEY y AID_API_URL
+
+// Modo B: Aid cobra (por defecto)
+const charge = await aid.charges.create({ token, amount: 34990, orderId, description, cart });
+if (charge.status === 'captured') despachar(orderId);
+
+// Modo A: la tienda cobra con su pasarela
+const r = await aid.verify({ token, amount: 34990, orderId, description, cart }); // reserva
+await aid.charges.reportResult(r.id, { status: ok ? 'captured' : 'failed' });
+
+// Devoluciones y consulta
+await aid.charges.refund(charge.id, { amount: 10000 }); // sin monto = total
+await aid.charges.retrieve(charge.id);
+
+// Webhooks: pasar el body crudo
+const event = aid.webhooks.verify(rawBody, req.headers['aid-signature'], process.env.AID_WEBHOOK_SECRET!);
+```
+
+## Errores
+Todo error es un `AidError` con `code` de la tabla de `specs/contrato.md` (`grant_exceeded`, `grant_revoked`, `token_invalid`, ...), `status` HTTP y `providerCode` cuando Aid lo manda.
+
+**Fail-closed.** Si Aid no responde en 3 s (`timeoutMs`), hay error de red o la respuesta no se entiende, se lanza `provider_unavailable` (503). No despaches. Se puede reintentar con el mismo `orderId`: va como `Idempotency-Key` y Aid no cobra dos veces.
+
+## Desarrollo
+```sh
+corepack pnpm install
+corepack pnpm --filter @aid-auth/node test
+corepack pnpm --filter @aid-auth/node build
+```
+
+Los tipos están copiados del contrato en `src/types.ts` hasta que exista `@aid-auth/types`.
