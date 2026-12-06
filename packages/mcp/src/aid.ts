@@ -69,16 +69,31 @@ const unknownOutcome = (detail: string): PayResult => ({
 
 /** Compra en una tienda que trabaja con Aid. El token va directo a la tienda y nunca vuelve al modelo (H6). */
 export async function payAtStore(input: { grant_id: string; store_url: string; items: { product_id: string; quantity: number }[] }): Promise<PayResult> {
-  await assertPublicUrl(input.store_url);
-  const { origin, hostname } = new URL(input.store_url);
-  let token: string;
+  const { protocol, origin, hostname } = new URL(input.store_url);
+  const devLoopback = process.env.AID_DEV_ALLOW_LOCALHOST === '1' && /^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname);
+  if (protocol !== 'https:' && !devLoopback) {
+    return { ok: false, error_code: 'validation_error', message: 'Solo compro en tiendas con https: el token de pago no viaja sin cifrar.' };
+  }
   try {
-    ({ token } = await call('POST', `/agent/grants/${encodeURIComponent(input.grant_id)}/tokens`, { merchant_domain: hostname }));
+    await assertPublicUrl(input.store_url);
+  } catch (err) {
+    // Con code es un problema de DNS (se puede reintentar); sin code, una dirección interna o inválida.
+    const code = (err as { code?: string }).code ? 'store_unreachable' : 'validation_error';
+    return { ok: false, error_code: code, message: `No puedo comprar en esa tienda: ${(err as Error).message}` };
+  }
+  let token: string;
+  let merchant: { domain?: string } | undefined;
+  try {
+    ({ token, merchant } = await call('POST', `/agent/grants/${encodeURIComponent(input.grant_id)}/tokens`, { merchant_domain: hostname }));
   } catch (err) {
     if (err instanceof AidApiError) return { ok: false, error_code: err.code, message: err.message };
     throw err;
   }
   if (typeof token !== 'string' || token.length < 16) return { ok: false, error_code: 'aid_unavailable', message: 'Aid no entregó un token válido. No se cobró nada.' };
+  // El token solo sirve en la tienda para la que Aid lo emitió: si no calza, mandarlo acá sería entregárselo a otro.
+  if (merchant?.domain !== hostname) {
+    return { ok: false, error_code: 'wrong_merchant', message: `Aid emitió el token para otra tienda, no para ${hostname}. No lo mandé y no se cobró nada.` };
+  }
   // Lo que escribe la tienda llega al modelo: se recorta, se rotula y nunca lleva el token (H16).
   const fromStore = (text: unknown, max: number) => String(text ?? '').replaceAll(token, '[token]').slice(0, max);
 
