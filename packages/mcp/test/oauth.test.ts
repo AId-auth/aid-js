@@ -6,28 +6,35 @@ import type { AddressInfo } from 'node:net';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 // Sin red: la API de Aid (JWKS y /agent/*) es un fetch falso. El MCP corre de verdad en un puerto libre de localhost.
-const ISSUER = 'http://aid.test';
+const AID_API_URL = 'http://aid.test';
+// Con path y barra final, como la API detrás del rewrite /api de la app: las claves están en http://aid.test/api/.well-known/jwks.json.
+const ISSUER = `${AID_API_URL}/api/`;
 const RESOURCE = 'http://localhost:3333/mcp';
-Object.assign(process.env, { AID_API_URL: ISSUER, MCP_RESOURCE_URL: RESOURCE, PORT: '0' });
-delete process.env.AID_ISSUER;
+Object.assign(process.env, { AID_API_URL, AID_ISSUER: ISSUER, MCP_RESOURCE_URL: RESOURCE, PORT: '0' });
 delete process.env.AID_DEV_NO_AUTH;
 
 const { privateKey, publicKey } = await generateKeyPair('ES256');
 const otherKeyPair = await generateKeyPair('ES256');
 const jwk = { ...(await exportJWK(publicKey)), kid: 'key_test', alg: 'ES256', use: 'sig' };
 
-let jwksUp = true;
+// null: Aid entrega las claves. Si no, lo que pasa al pedirlas (un 502, un corte de red).
+let jwksFailure: (() => Response) | null = null;
+const jwksRequests: string[] = [];
 const apiCalls: { path: string; authorization: string | null }[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
   const { origin, pathname } = new URL(String(url));
-  if (origin !== ISSUER) return realFetch(url, init);
-  if (pathname === '/.well-known/jwks.json') return jwksUp ? Response.json({ keys: [jwk] }) : new Response('caída', { status: 502 });
+  if (origin !== AID_API_URL) return realFetch(url, init);
+  if (pathname.endsWith('/.well-known/jwks.json')) {
+    jwksRequests.push(String(url));
+    return jwksFailure ? jwksFailure() : Response.json({ keys: [jwk] });
+  }
   apiCalls.push({ path: pathname, authorization: new Headers(init?.headers).get('authorization') });
   return Response.json({ id: 'greq_1', status: 'pending', grant_id: null });
 }) as typeof fetch;
 
 const { httpServer } = await import('../src/index.ts');
+const { resetJwksForTests } = await import('../src/auth.ts');
 if (!httpServer.listening) await once(httpServer, 'listening');
 const mcpBaseUrl = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
 after(() => {
@@ -56,14 +63,30 @@ const callTool = (token?: string) =>
 
 const METADATA_URL = 'http://localhost:3333/.well-known/oauth-protected-resource/mcp';
 
-// Va primero: después jose guarda las claves en caché y ya no las vuelve a pedir.
 test('si no se pueden leer las claves de Aid responde 503, no 401 (un 401 haría reconectarse a la persona)', async () => {
-  jwksUp = false;
+  const failures: Record<string, () => Response> = {
+    'Aid responde 502': () => new Response('caída', { status: 502 }),
+    'corte de red': () => {
+      throw new TypeError('fetch failed');
+    },
+  };
   try {
-    assert.equal((await callTool(await mint())).status, 503);
+    for (const [why, failure] of Object.entries(failures)) {
+      resetJwksForTests(); // si no, las claves que guardó otro test responden por Aid
+      jwksFailure = failure;
+      assert.equal((await callTool(await mint())).status, 503, why);
+    }
   } finally {
-    jwksUp = true;
+    jwksFailure = null;
+    resetJwksForTests();
   }
+});
+
+test('las claves salen de AID_ISSUER con su path y sin la barra final', async () => {
+  resetJwksForTests();
+  jwksRequests.length = 0;
+  assert.equal((await callTool(await mint())).status, 200);
+  assert.deepEqual(jwksRequests, ['http://aid.test/api/.well-known/jwks.json']);
 });
 
 test('la metadata del recurso protegido (RFC 9728) está en la ruta con /mcp y en la raíz', async () => {
@@ -80,6 +103,7 @@ test('la metadata del recurso protegido (RFC 9728) está en la ruta con /mcp y e
 });
 
 test('sin token: 401 con la dirección de la metadata, para que Claude parta el flujo OAuth', async () => {
+  apiCalls.length = 0;
   const res = await callTool();
   assert.equal(res.status, 401);
   assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="aid:agent"`);
@@ -87,6 +111,7 @@ test('sin token: 401 con la dirección de la metadata, para que Claude parta el 
 });
 
 test('token malo: 401 invalid_token y no se llama a la API', async () => {
+  apiCalls.length = 0;
   const invalidTokens = {
     'otra audiencia': await mint({ aud: 'https://otro-mcp.example/mcp' }),
     'otro emisor': await mint({ iss: 'https://otro.example' }),

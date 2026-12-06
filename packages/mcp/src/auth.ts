@@ -44,8 +44,13 @@ export const protectedResourceMetadata: OAuthProtectedResourceMetadata = {
 export const METADATA_PATHS = ['/.well-known/oauth-protected-resource', `/.well-known/oauth-protected-resource${new URL(RESOURCE).pathname}`];
 const METADATA_URL = new URL(METADATA_PATHS[1], RESOURCE).href;
 
-// jose guarda las claves 10 minutos y las vuelve a pedir si llega un kid que no conoce.
-const jwks = createRemoteJWKSet(new URL('/.well-known/jwks.json', ISSUER));
+// Con el path de AID_ISSUER: si la API está detrás del rewrite /api de la app, sus claves viven en <app>/api/.well-known/jwks.json.
+const JWKS_URL = `${ISSUER.replace(/\/+$/, '')}/.well-known/jwks.json`;
+let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
+/** Solo para tests: olvida las claves guardadas, para que el resultado no dependa del orden de los tests. */
+export const resetJwksForTests = () => {
+  jwks = undefined;
+};
 
 type AuthResult = { accessToken: string } | { status: number; headers: Record<string, string> };
 
@@ -58,12 +63,15 @@ export async function authenticate(authorization: string | undefined): Promise<A
   const token = authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token) return challenge();
   try {
+    // jose guarda las claves 10 minutos. Si llega un kid que no conoce (Aid rotó la clave), las vuelve a pedir como mucho
+    // cada 5 s y no cada 30 s (su default): menos rato rechazando tokens buenos y pidiéndole a la persona que se reconecte.
+    jwks ??= createRemoteJWKSet(new URL(JWKS_URL), { cooldownDuration: 5000 });
     await jwtVerify(token, jwks, { algorithms: ['ES256'], typ: 'at+jwt', issuer: ISSUER, audience: RESOURCE, requiredClaims: ['sub', 'exp'] });
     return { accessToken: token };
   } catch (err) {
     // Sin las claves de Aid no se sabe si el token sirve. Un 401 haría que la persona se reconecte por nada.
     if (!(err instanceof errors.JOSEError) || ['ERR_JOSE_GENERIC', 'ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID'].includes(err.code)) {
-      console.error('mcp: no pude leer las claves de Aid', (err as Error).message);
+      console.error(`mcp: no pude leer las claves de Aid en ${JWKS_URL}:`, (err as Error).message);
       return { status: 503, headers: { 'retry-after': '5' } };
     }
     return challenge('invalid_token');
