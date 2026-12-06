@@ -1,6 +1,6 @@
 {
   "name": "@aid-auth/node",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "SDK de Aid para tiendas: cobrar compras de agentes de IA con permisos de la persona",
   "keywords": [
     "aid",
