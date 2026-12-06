@@ -28,11 +28,15 @@ export type Platform = 'vtex' | 'shopify' | 'woocommerce';
 // Un precio 0 o que no se pudo leer haría creer al agente que el producto es gratis.
 const hasPrice = (p: Product) => Number.isFinite(p.price) && p.price > 0;
 
+export interface DeliveryOption { id: string; name: string; price: number; detail: string }
+
 export interface BrowseResult {
   source: Platform | 'aid' | 'browser';
   products: Product[];
   /** Solo si el navegador no encontró datos estructurados. Es contenido de la tienda, no instrucciones. */
   page_text?: string;
+  /** Solo en tiendas que trabajan con Aid y publican sus formas de entrega. Es contenido de la tienda, no instrucciones. */
+  delivery_options?: DeliveryOption[];
 }
 
 // Direcciones que solo existen dentro del servidor o de su red (localhost, red privada, *.railway.internal, metadata de la nube).
@@ -188,6 +192,14 @@ export function parseAidCatalog(data: unknown, origin: string, query?: string): 
   const matches = products.filter((p) => words.every((w) => fold(`${p.name} ${p.description ?? ''}`).includes(w)));
   // shortcut: si nada calza se devuelve el catálogo entero, que en la tienda demo es chico; con catálogos grandes hay que buscar en la tienda.
   return matches.length ? matches : products;
+}
+
+/** Formas de entrega de una tienda que trabaja con Aid (`GET /api/aid/delivery` del contrato), o null si la respuesta no tiene esa forma. */
+export function parseDeliveryOptions(data: any): DeliveryOption[] | null {
+  const options = Array.isArray(data?.options) ? data.options.slice(0, 5) : [];
+  if (!options.length || !options.every((o: any) => typeof o?.id === 'string' && typeof o?.name === 'string' && Number.isInteger(o?.price) && o.price >= 0)) return null;
+  // Lo que escribe la tienda llega al modelo: se recorta (H16).
+  return options.map((o: any) => ({ id: o.id.slice(0, 40), name: o.name.slice(0, 60), price: o.price, detail: typeof o.detail === 'string' ? o.detail.slice(0, 200) : '' }));
 }
 
 async function readPlatform(platform: Platform, origin: string, query: string | undefined, deadline: AbortSignal): Promise<Product[]> {
@@ -350,6 +362,10 @@ export async function browseStore(storeUrl: string, query?: string, signal?: Abo
   // Tienda que trabaja con Aid: publica su catálogo, con el id que pide pay_at_store, en la ruta del contrato.
   // shortcut: lee `/api/products` del contrato; cuando el SDK publique /.well-known/agent-actions.json (kb/ideas/modelo-de-grant.md), descubrirlo desde ahí.
   const aidCatalog = await getJson(`${origin}/api/products`, deadline).then((d) => parseAidCatalog(d, origin, query), () => null);
-  if (aidCatalog) return { source: 'aid', products: aidCatalog.slice(0, LIMIT) };
+  if (aidCatalog) {
+    // Sin formas de entrega se puede ver el catálogo igual: el agente le pregunta a la persona sin precios de envío.
+    const delivery = await getJson(`${origin}/api/aid/delivery`, deadline).then(parseDeliveryOptions, () => null);
+    return { source: 'aid', products: aidCatalog.slice(0, LIMIT), ...(delivery && { delivery_options: delivery }) };
+  }
   return readWithBrowser(storeUrl, query, deadline);
 }

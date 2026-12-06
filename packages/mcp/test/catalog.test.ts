@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertPublicUrl, browseStore, detectPlatform, fetchRobots, parseAidCatalog, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
+import { assertPublicUrl, browseStore, detectPlatform, fetchRobots, parseAidCatalog, parseDeliveryOptions, parseShopifyProducts, parseShopifySuggest, parseVtex, parseWoo, productsFromJsonLd, readText, searchUrlFromJsonLd } from '../src/catalog.ts';
 
 test('browse_store corta si el cliente ya se fue o se cumplió el plazo, sin abrir el navegador', async () => {
   await assert.rejects(browseStore('https://1.1.1.1', undefined, AbortSignal.abort()), /tardó/);
@@ -23,6 +23,35 @@ test('tienda con Aid: trae el id y filtra la búsqueda sin importar tildes', () 
   assert.equal(parseAidCatalog([], origin), null);
   assert.equal(parseAidCatalog({ products: [] }, origin), null);
   assert.equal(parseAidCatalog([{ id: 1, name: 'x', price: 1 }], origin), null);
+});
+
+test('tienda con Aid: formas de entrega recortadas, y si la ruta falla el catálogo llega igual', async () => {
+  const long = 'x'.repeat(300);
+  const many = parseDeliveryOptions({ options: Array(8).fill({ id: long, name: long, price: 3990, detail: long }) });
+  assert.deepEqual(many?.[0], { id: 'x'.repeat(40), name: 'x'.repeat(60), price: 3990, detail: 'x'.repeat(200) });
+  assert.equal(many?.length, 5);
+  for (const bad of [{ options: [{ id: 'shipping', name: 'Envío', price: -1 }] }, { options: [{ id: 'shipping', name: 'Envío', price: 39.9 }] }, { options: [] }, '<html>']) {
+    assert.equal(parseDeliveryOptions(bad), null, JSON.stringify(bad));
+  }
+
+  const realFetch = globalThis.fetch;
+  const serve = (delivery: [number, unknown]) => {
+    const routes: Record<string, [number, unknown]> = { '/': [200, '<div id="root"></div>'], '/api/products': [200, [{ id: 'ruta', name: 'Ruta', price: 39990 }]], '/api/aid/delivery': delivery };
+    globalThis.fetch = (async (url: string) => {
+      const [status, body] = routes[new URL(url).pathname];
+      return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+    }) as typeof fetch;
+  };
+  try {
+    serve([200, { options: [{ id: 'pickup', name: 'Retiro en tienda', price: 0 }] }]);
+    assert.deepEqual((await browseStore('https://1.1.1.1')).delivery_options, [{ id: 'pickup', name: 'Retiro en tienda', price: 0, detail: '' }]);
+    serve([404, { error: 'no existe' }]);
+    const out = await browseStore('https://1.1.1.1');
+    assert.equal(out.products.length, 1);
+    assert.ok(!('delivery_options' in out));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('AID_DEV_ALLOW_LOCALHOST deja abrir localhost, pero no el resto de la red interna', async () => {
